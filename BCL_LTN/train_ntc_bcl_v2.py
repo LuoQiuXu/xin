@@ -34,6 +34,7 @@ import sys
 import time
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -73,10 +74,17 @@ from BCL_LTN.audit_epoch160_margin_reliability import (
     load_cifar100_train_pixels_only,
 )
 from BCL_LTN.make_noisy_lt import group_class_ids
+from BCL_LTN.mg_dtdd_detector import (
+    MGDTDDConfig,
+    TransitionControllerConfig,
+    TransitionUpdateController,
+)
 from BCL_LTN.ntc_bcl_v2_losses import (
     EMATeacher,
     EstimatedTransitionForwardCorrection,
     NoiseAwareSoftBalancedContrastiveLossV2,
+    blend_prior,
+    blend_transition,
     blend_transition_and_prior,
     estimate_anchored_transition_and_prior,
     measure_prototype_and_classifier_health,
@@ -539,6 +547,132 @@ def build_training_objects(
     return model, ema_teacher, correction, contrastive, optimizer, init_prior, init_transition
 
 
+def build_transition_controller(args: argparse.Namespace) -> Optional[TransitionUpdateController]:
+    """Instantiate MG-DTDD + independent T update controller when G4 mode is enabled."""
+    if getattr(args, "module_a_mode", "none") != "mg_dtdd":
+        return None
+    det_cfg = MGDTDDConfig(
+        f_top20_threshold=args.mg_f_top20_threshold,
+        f_all_macro_threshold=args.mg_f_all_threshold,
+        window_steps=args.mg_window_steps,
+        quantile=args.mg_quantile,
+        min_history_windows=args.mg_min_history_windows,
+        warmup_epochs=args.warmup_epochs,
+        semantic_ramp_epochs=args.semantic_ramp_epochs,
+        estimate_interval=args.estimate_interval,
+        num_classes=K,
+    )
+    ctrl_cfg = TransitionControllerConfig(
+        base_alpha_pi=args.transition_blend,
+        base_alpha_t=args.transition_blend,
+        pending_alpha_t=args.mg_pending_transition_blend,
+        confirmed_alpha_t=args.mg_confirmed_transition_blend,
+        recovery_alpha_t=args.mg_recovery_transition_blend,
+        min_quarantine_steps=args.mg_min_quarantine_steps,
+        max_quarantine_steps=args.mg_max_quarantine_steps,
+        recovery_stable_steps=args.mg_recovery_stable_steps,
+    )
+    return TransitionUpdateController(det_cfg, ctrl_cfg)
+
+
+def execute_controlled_em_update(
+    *,
+    epoch: int,
+    probs: torch.Tensor,
+    obs_tensor: torch.Tensor,
+    observed_counts_tensor: torch.Tensor,
+    cur_prior: torch.Tensor,
+    cur_transition: torch.Tensor,
+    args: argparse.Namespace,
+    controller: Optional[TransitionUpdateController],
+) -> Dict[str, object]:
+    """Run PiW-EstT, optional MG-DTDD T control, T_effective prior calibration, and blending."""
+    fit_stats = observed_fit_statistics(probs, obs_tensor)
+    reference_prior = cur_prior.detach().clone()
+    est = estimate_anchored_transition_and_prior(
+        probs,
+        obs_tensor,
+        confidence_power=args.confidence_power,
+        shrinkage_mass=args.shrinkage_mass,
+        prior_pseudocount=args.prior_pseudocount,
+        reference_prior=reference_prior,
+    )
+
+    if controller is None:
+        alpha_pi_applied = float(args.transition_blend)
+        alpha_t_applied = float(args.transition_blend)
+        calibration_transition = est.transition
+        calibrated_prior, calibration_diag = calibrate_clean_prior(
+            observed_counts_tensor,
+            calibration_transition,
+            est.clean_prior,
+            prior_min=float(args.prior_min_count) / float(N),
+            lambda_h=args.prior_calibration_lambda,
+            max_iter=args.prior_calibration_max_iter,
+            tolerance=args.prior_calibration_tolerance,
+        )
+        new_prior, new_transition = blend_transition_and_prior(
+            cur_prior,
+            cur_transition,
+            calibrated_prior,
+            est.transition,
+            prior_blend_alpha=alpha_pi_applied,
+            transition_blend_alpha=alpha_t_applied,
+        )
+        ctrl_dict = None
+    else:
+        alpha_pi_applied, alpha_t_applied = controller.current_alphas()
+        new_transition = blend_transition(
+            cur_transition,
+            est.transition,
+            blend_alpha=alpha_t_applied,
+        )
+        calibration_transition = new_transition
+        calibrated_prior, calibration_diag = calibrate_clean_prior(
+            observed_counts_tensor,
+            calibration_transition,
+            est.clean_prior,
+            prior_min=float(args.prior_min_count) / float(N),
+            lambda_h=args.prior_calibration_lambda,
+            max_iter=args.prior_calibration_max_iter,
+            tolerance=args.prior_calibration_tolerance,
+        )
+        new_prior = blend_prior(
+            cur_prior,
+            calibrated_prior,
+            blend_alpha=alpha_pi_applied,
+        )
+        ctrl_step = controller.observe_update(
+            epoch=epoch,
+            f_top20=float(fit_stats["f_top20"]),
+            f_all_macro=float(fit_stats["f_all_macro"]),
+            raw_prior=est.clean_prior.cpu().numpy(),
+            raw_transition=est.transition.cpu().numpy(),
+            blended_prior=new_prior.cpu().numpy(),
+            blended_transition=new_transition.cpu().numpy(),
+            alpha_t_applied=alpha_t_applied,
+        )
+        ctrl_dict = asdict(ctrl_step)
+
+    calibrated_noise_rate = float(
+        1.0 - (calibrated_prior * calibration_transition.diag()).sum().item()
+    )
+    return {
+        "fit_stats": fit_stats,
+        "reference_prior": reference_prior,
+        "est": est,
+        "calibrated_prior": calibrated_prior,
+        "calibration_diag": calibration_diag,
+        "calibration_transition": calibration_transition,
+        "calibrated_noise_rate": calibrated_noise_rate,
+        "new_prior": new_prior,
+        "new_transition": new_transition,
+        "alpha_pi_applied": alpha_pi_applied,
+        "alpha_t_applied": alpha_t_applied,
+        "module_a": ctrl_dict,
+    }
+
+
 def run_gpu_smoke(
     output_dir: Path,
     dataset: ObservedTrainDataset,
@@ -608,42 +742,36 @@ def run_gpu_smoke(
                 ema_teacher.model, dataset, device
             )
             obs_t = torch.from_numpy(dataset.observed).long()
-            fit_stats = observed_fit_statistics(probs, obs_t)
-            est = estimate_anchored_transition_and_prior(
-                probs,
-                obs_t,
-                confidence_power=args.confidence_power,
-                shrinkage_mass=args.shrinkage_mass,
-                prior_pseudocount=args.prior_pseudocount,
-                reference_prior=cur_pi,
+            smoke_ctrl = build_transition_controller(args)
+            upd = execute_controlled_em_update(
+                epoch=max(1, args.warmup_epochs),
+                probs=probs,
+                obs_tensor=obs_t,
+                observed_counts_tensor=torch.as_tensor(observed_counts, dtype=torch.float64),
+                cur_prior=cur_pi,
+                cur_transition=cur_t,
+                args=args,
+                controller=smoke_ctrl,
             )
-            calibrated_prior, calibration_diag = calibrate_clean_prior(
-                torch.as_tensor(observed_counts, dtype=torch.float64),
-                est.transition,
-                est.clean_prior,
-                prior_min=float(args.prior_min_count) / float(N),
-                lambda_h=args.prior_calibration_lambda,
-                max_iter=args.prior_calibration_max_iter,
-                tolerance=args.prior_calibration_tolerance,
-            )
-            new_pi, new_t = blend_transition_and_prior(
-                cur_pi, cur_t, calibrated_prior, est.transition,
-                blend_alpha=args.transition_blend
-            )
+            est = upd["est"]
+            calibrated_prior = upd["calibrated_prior"]
+            new_pi = upd["new_prior"]
+            new_t = upd["new_transition"]
             correction.update_transition_and_prior(new_pi, new_t)
             health = measure_prototype_and_classifier_health(
                 model.classifier.weight, model.prototype_mlp
             )
             em_test = {
                 "raw_em_noise_rate": est.estimated_noise_rate,
-                "calibrated_noise_rate": float(
-                    1.0 - (calibrated_prior * est.transition.diag()).sum().item()
-                ),
+                "calibrated_noise_rate": upd["calibrated_noise_rate"],
+                "alpha_pi_applied": upd["alpha_pi_applied"],
+                "alpha_t_applied": upd["alpha_t_applied"],
+                "module_a": upd["module_a"],
                 "em_iterations": est.iterations,
                 "em_converged": est.converged,
                 "blended_prior_min": float(new_pi.min().item()),
-                "prior_calibration": calibration_diag,
-                **fit_stats,
+                "prior_calibration": upd["calibration_diag"],
+                **upd["fit_stats"],
                 "classifier_norm_min": health["classifier_weight_norm_min"],
                 "dir_mean_offdiag_cosine": health["dir_mean_offdiag_cosine"],
             }
@@ -852,6 +980,7 @@ def offline_truth_and_estimator_audit(
             raw_pi = arr["raw_em_prior"].astype(np.float64)
             raw_t = arr["raw_em_transition"].astype(np.float64)
             calibrated_pi = arr["calibrated_prior"].astype(np.float64)
+            cal_t = t_hat if "alpha_t_applied" in arr.files else raw_t
         pi_kl = float(np.sum(pi_true * np.log((pi_true + pi_eps) / (pi_hat + pi_eps))))
         raw_kl = float(np.sum(pi_true * np.log((pi_true + pi_eps) / (raw_pi + pi_eps))))
         calibrated_kl = float(
@@ -863,7 +992,7 @@ def offline_truth_and_estimator_audit(
                 "realized_noise_rate": float(t_manifest["realized_noise_rate"]),
                 "raw_estimated_noise_rate": float(1.0 - np.dot(raw_pi, np.diag(raw_t))),
                 "calibrated_estimated_noise_rate": float(
-                    1.0 - np.dot(calibrated_pi, np.diag(raw_t))
+                    1.0 - np.dot(calibrated_pi, np.diag(cal_t))
                 ),
                 "blended_estimated_noise_rate": float(1.0 - np.dot(pi_hat, np.diag(t_hat))),
                 "blended_T_mae": float(np.mean(np.abs(t_hat - true_t))),
@@ -969,20 +1098,37 @@ def write_v2_report(
     test_summary: Optional[Dict[str, object]],
 ) -> None:
     groups = ("Overall", "Many", "Medium", "Few")
-    lines = [
-        f"# NTC-BCL v2.1 G3 Report — {args.regime}",
-        "",
-        f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
-        f"- Unknown transition & clean prior: no true noise rate or symmetry used during training",
-        f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
-        f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N) + transition blend={args.transition_blend}",
-        "- No DEATG, no temporal probability smoothing, and no epoch-based transition freeze; fit statistics are diagnostics only.",
-        "",
-    ]
     fit_rows = [
         (row["epoch"], row["em_update"])
         for row in history_rows
         if row.get("em_update") is not None
+    ]
+    is_g4 = (
+        getattr(args, "module_a_mode", "none") == "mg_dtdd"
+        or any(stats.get("module_a") is not None for _, stats in fit_rows)
+    )
+    module_a_line = (
+        (
+            f"- Module A (`mg_dtdd`): Maturity-Gated Dual-Transition Drift Detector + independent `alpha_T` controller "
+            f"(base `alpha_pi={args.transition_blend}`, base `alpha_T={args.transition_blend}`, "
+            f"`PENDING={getattr(args, 'mg_pending_transition_blend', 0.10)}`, "
+            f"`CONFIRMED={getattr(args, 'mg_confirmed_transition_blend', 0.0)}`, "
+            f"`RECOVERY={getattr(args, 'mg_recovery_transition_blend', 0.10)}`, "
+            f"quarantine `{getattr(args, 'mg_min_quarantine_steps', 2)}-{getattr(args, 'mg_max_quarantine_steps', 3)}` steps, "
+            f"recovery stable `{getattr(args, 'mg_recovery_stable_steps', 2)}` steps)."
+        )
+        if is_g4
+        else "- No DEATG, no temporal probability smoothing, and no epoch-based transition freeze; fit statistics are diagnostics only."
+    )
+    lines = [
+        f"# NTC-BCL v2.1 {'G4' if is_g4 else 'G3'} Report — {args.regime}",
+        "",
+        f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
+        "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
+        f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
+        f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N) + transition blend={args.transition_blend}",
+        module_a_line,
+        "",
     ]
     if fit_rows:
         lines.extend([
@@ -994,6 +1140,31 @@ def write_v2_report(
         for epoch, stats in fit_rows:
             lines.append(
                 f"| {epoch} | {stats['f_top20']:.6f} | {stats['f_top50']:.6f} | {stats['f_all_macro']:.6f} |"
+            )
+        lines.append("")
+
+    ctrl_rows = [
+        (epoch, stats["module_a"])
+        for epoch, stats in fit_rows
+        if stats.get("module_a") is not None
+    ]
+    if ctrl_rows:
+        lines.extend([
+            "## Module A MG-DTDD Transition Controller Trajectory",
+            "",
+            "| Epoch | StateBefore->After | Event | alpha_pi | alpha_T | d3_raw_T | hist_q_raw_T | d3_blend_T | hist_q_blend_T |",
+            "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for epoch, ma in ctrl_rows:
+            dd = ma["detector_decision"]
+            d3_r = f"{dd['d3_raw_T']:.6f}" if dd.get("d3_raw_T") is not None else "-"
+            hq_r = f"{dd['hist_q_raw_T']:.6f}" if dd.get("hist_q_raw_T") is not None else "-"
+            d3_b = f"{dd['d3_blended_T']:.6f}" if dd.get("d3_blended_T") is not None else "-"
+            hq_b = f"{dd['hist_q_blended_T']:.6f}" if dd.get("hist_q_blended_T") is not None else "-"
+            lines.append(
+                f"| {epoch} | {ma['controller_state_before']}->{ma['controller_state_after']} | "
+                f"{ma['controller_event']} | {ma['alpha_pi_applied']:.2f} | {ma['alpha_t_applied']:.2f} | "
+                f"{d3_r} | {hq_r} | {d3_b} | {hq_b} |"
             )
         lines.append("")
 
@@ -1036,7 +1207,8 @@ def write_v2_report(
         f"- Prototype off-diag cosine (raw input) mean / max: `{proto['raw_mean_offdiag_cosine']:.4f}` / `{proto['raw_max_offdiag_cosine']:.4f}`",
         f"- Soft-BCL q entropy mean: `{last['q_entropy_mean']:.4f}` | min denominator weight: `{last['denominator_weight_min']:.4f}` | anchor positive mass mean: `{last['anchor_positive_mass_mean']:.4f}`",
     ])
-    (output_dir / "NTC_BCL_V21_G3_REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report_name = "NTC_BCL_V21_G4_REPORT.md" if is_g4 else "NTC_BCL_V21_G3_REPORT.md"
+    (output_dir / report_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def collect_source_provenance() -> Dict[str, object]:
@@ -1046,6 +1218,7 @@ def collect_source_provenance() -> Dict[str, object]:
         "BCL_LTN/train_ntc_bcl_v2.py",
         "BCL_LTN/noise_transition_estimator.py",
         "BCL_LTN/ntc_bcl_v21_calibration.py",
+        "BCL_LTN/mg_dtdd_detector.py",
     )
     git_branch = subprocess.check_output(
         ["git", "branch", "--show-current"], cwd=ROOT, text=True
@@ -1100,6 +1273,7 @@ def train_v2(args: argparse.Namespace) -> None:
             "shrinkage_mass": args.shrinkage_mass,
             "prior_pseudocount": args.prior_pseudocount,
             "transition_blend": args.transition_blend,
+            "module_a_mode": getattr(args, "module_a_mode", "none"),
             "module_b": "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor",
             "prior_calibration_lambda_h": args.prior_calibration_lambda,
             "prior_min_count": args.prior_min_count,
@@ -1112,6 +1286,21 @@ def train_v2(args: argparse.Namespace) -> None:
             "prototype_input_mode": args.prototype_input_mode,
         },
     }
+    if getattr(args, "module_a_mode", "none") == "mg_dtdd":
+        provenance["hyperparams"]["module_a_config"] = {
+            "detector": "MG-DTDD",
+            "f_top20_threshold": args.mg_f_top20_threshold,
+            "f_all_macro_threshold": args.mg_f_all_threshold,
+            "window_steps": args.mg_window_steps,
+            "quantile": args.mg_quantile,
+            "min_history_windows": args.mg_min_history_windows,
+            "pending_alpha_t": args.mg_pending_transition_blend,
+            "confirmed_alpha_t": args.mg_confirmed_transition_blend,
+            "recovery_alpha_t": args.mg_recovery_transition_blend,
+            "min_quarantine_steps": args.mg_min_quarantine_steps,
+            "max_quarantine_steps": args.mg_max_quarantine_steps,
+            "recovery_stable_steps": args.mg_recovery_stable_steps,
+        }
 
     if args.smoke_only:
         run_gpu_smoke(
@@ -1138,6 +1327,8 @@ def train_v2(args: argparse.Namespace) -> None:
     model, ema_teacher, correction, contrastive, optimizer, cur_prior, cur_transition = (
         build_training_objects(init_state, observed_counts, args, device)
     )
+    controller = build_transition_controller(args)
+    observed_counts_tensor = torch.as_tensor(observed_counts, dtype=torch.float64)
     calls = watch_calls(model, optimizer)
     loader, generator = make_train_loader(dataset)
     obs_tensor = torch.from_numpy(dataset.observed).long()
@@ -1234,34 +1425,23 @@ def train_v2(args: argparse.Namespace) -> None:
                 teacher_probs, _ = evaluate_deterministic_train_probabilities(
                     ema_teacher.model, dataset, device
                 )
-                # Zero-intervention observation diagnostics: record only; never
-                # feed these values into the estimator, optimizer, or update gate.
-                fit_stats = observed_fit_statistics(teacher_probs, obs_tensor)
-                reference_prior = cur_prior.detach().clone()
-                est = estimate_anchored_transition_and_prior(
-                    teacher_probs,
-                    obs_tensor,
-                    confidence_power=args.confidence_power,
-                    shrinkage_mass=args.shrinkage_mass,
-                    prior_pseudocount=args.prior_pseudocount,
-                    reference_prior=reference_prior,
+                upd = execute_controlled_em_update(
+                    epoch=epoch,
+                    probs=teacher_probs,
+                    obs_tensor=obs_tensor,
+                    observed_counts_tensor=observed_counts_tensor,
+                    cur_prior=cur_prior,
+                    cur_transition=cur_transition,
+                    args=args,
+                    controller=controller,
                 )
-                calibrated_prior, calibration_diag = calibrate_clean_prior(
-                    torch.as_tensor(observed_counts, dtype=torch.float64),
-                    est.transition,
-                    est.clean_prior,
-                    prior_min=float(args.prior_min_count) / float(N),
-                    lambda_h=args.prior_calibration_lambda,
-                    max_iter=args.prior_calibration_max_iter,
-                    tolerance=args.prior_calibration_tolerance,
-                )
-                new_prior, new_transition = blend_transition_and_prior(
-                    cur_prior,
-                    cur_transition,
-                    calibrated_prior,
-                    est.transition,
-                    blend_alpha=args.transition_blend,
-                )
+                fit_stats = upd["fit_stats"]
+                reference_prior = upd["reference_prior"]
+                est = upd["est"]
+                calibrated_prior = upd["calibrated_prior"]
+                calibration_diag = upd["calibration_diag"]
+                new_prior = upd["new_prior"]
+                new_transition = upd["new_transition"]
                 prior_delta = float((new_prior - cur_prior).abs().max().item())
                 trans_delta = float((new_transition - cur_transition).abs().max().item())
                 cur_prior, cur_transition = new_prior, new_transition
@@ -1281,13 +1461,13 @@ def train_v2(args: argparse.Namespace) -> None:
                         f_top20=np.asarray(fit_stats["f_top20"], dtype=np.float64),
                         f_top50=np.asarray(fit_stats["f_top50"], dtype=np.float64),
                         f_all_macro=np.asarray(fit_stats["f_all_macro"], dtype=np.float64),
+                        alpha_pi_applied=np.asarray(upd["alpha_pi_applied"], dtype=np.float64),
+                        alpha_t_applied=np.asarray(upd["alpha_t_applied"], dtype=np.float64),
                     )
                 em_meta = {
                     "epoch": epoch,
                     "raw_estimated_noise_rate": est.estimated_noise_rate,
-                    "calibrated_estimated_noise_rate": float(
-                        1.0 - (calibrated_prior * est.transition.diag()).sum().item()
-                    ),
+                    "calibrated_estimated_noise_rate": upd["calibrated_noise_rate"],
                     "blended_estimated_noise_rate": float(
                         1.0 - (cur_prior * cur_transition.diag()).sum().item()
                     ),
@@ -1300,6 +1480,9 @@ def train_v2(args: argparse.Namespace) -> None:
                     "anchor_support_max": float(est.anchor_support.max().item()),
                     "prior_calibration": calibration_diag,
                     **fit_stats,
+                    "alpha_pi_applied": upd["alpha_pi_applied"],
+                    "alpha_t_applied": upd["alpha_t_applied"],
+                    "module_a": upd["module_a"],
                     "blended_prior_min": float(cur_prior.min().item()),
                     "blended_prior_max": float(cur_prior.max().item()),
                     "prior_update_delta": prior_delta,
@@ -1307,10 +1490,18 @@ def train_v2(args: argparse.Namespace) -> None:
                     "snapshot_path": str(snap_path),
                 }
                 em_snapshots.append(em_meta)
+                ctrl_note = ""
+                if upd["module_a"] is not None:
+                    ma = upd["module_a"]
+                    ctrl_note = (
+                        f" ctrl={ma['controller_state_before']}->{ma['controller_state_after']}"
+                        f"({ma['controller_event']}) a_pi={upd['alpha_pi_applied']:.2f}"
+                        f" a_T={upd['alpha_t_applied']:.2f}"
+                    )
                 print(
                     f"[EM @ Epoch {epoch:03d}] raw_noise={em_meta['raw_estimated_noise_rate']:.4f} "
                     f"blended_noise={em_meta['blended_estimated_noise_rate']:.4f} "
-                    f"p_min={em_meta['blended_prior_min']:.2e} conv={est.converged}",
+                    f"p_min={em_meta['blended_prior_min']:.2e} conv={est.converged}{ctrl_note}",
                     flush=True,
                 )
 
@@ -1533,6 +1724,18 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--denominator-epsilon", type=float, default=1e-6)
     parser.add_argument("--q-temperature", type=float, default=1.0)
     parser.add_argument("--prototype-input-mode", choices=("direction", "raw"), default="direction")
+    parser.add_argument("--module-a-mode", choices=("none", "mg_dtdd"), default="none")
+    parser.add_argument("--mg-f-top20-threshold", type=float, default=0.50)
+    parser.add_argument("--mg-f-all-threshold", type=float, default=0.40)
+    parser.add_argument("--mg-window-steps", type=int, default=3)
+    parser.add_argument("--mg-quantile", type=float, default=0.90)
+    parser.add_argument("--mg-min-history-windows", type=int, default=5)
+    parser.add_argument("--mg-pending-transition-blend", type=float, default=0.10)
+    parser.add_argument("--mg-confirmed-transition-blend", type=float, default=0.0)
+    parser.add_argument("--mg-recovery-transition-blend", type=float, default=0.10)
+    parser.add_argument("--mg-min-quarantine-steps", type=int, default=2)
+    parser.add_argument("--mg-max-quarantine-steps", type=int, default=3)
+    parser.add_argument("--mg-recovery-stable-steps", type=int, default=2)
     return parser.parse_args(argv)
 
 

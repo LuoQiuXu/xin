@@ -138,6 +138,8 @@ class MGDTDDDecision:
     history_window_count: int
     raw_T_drift: bool
     blended_T_drift: bool
+    raw_T_stable: bool
+    history_recorded: bool
     candidate: bool
     confirmed_this_step: bool
     cancelled_this_step: bool
@@ -188,6 +190,17 @@ class MGDTDDDetector:
         )
         return float(np.quantile(np.abs(np.asarray(window, dtype=np.float64)), self.config.quantile))
 
+    def reset_recent_window_for_rearm(self) -> None:
+        """Clear recent mixed-alpha step buffers while preserving P90 history & anchors."""
+        if self._raw_etas:
+            self._raw_etas = self._raw_etas[-1:]
+        if self._blended_etas:
+            self._blended_etas = self._blended_etas[-1:]
+        self._step_d_raw_t.clear()
+        self._step_d_blended_t.clear()
+        self._prev_mature = False
+        self.state = "NORMAL"
+
     def observe(
         self,
         *,
@@ -198,6 +211,8 @@ class MGDTDDDetector:
         raw_transition: np.ndarray,
         blended_prior: np.ndarray,
         blended_transition: np.ndarray,
+        record_history: bool = True,
+        armed: bool = True,
     ) -> MGDTDDDecision:
         """Advance detector from EM probability/transition arrays (strictly causal)."""
         rp, rt = _validate_prob_and_transition(raw_prior, raw_transition, "raw")
@@ -232,6 +247,8 @@ class MGDTDDDetector:
             d_blended_eta=d_blended_eta,
             d_blended_T=d_blended_t,
             d_blended_pi=d_blended_pi,
+            record_history=record_history,
+            armed=armed,
         )
         self._prev_raw = (rp.copy(), rt.copy())
         self._prev_blended = (bp.copy(), bt.copy())
@@ -251,6 +268,8 @@ class MGDTDDDetector:
         d_blended_eta: Optional[float],
         d_blended_T: Optional[float],
         d_blended_pi: Optional[float],
+        record_history: bool = True,
+        armed: bool = True,
     ) -> MGDTDDDecision:
         """Advance detector from already-computed decomposition scalars (CSV replay)."""
         if self._epochs and epoch <= self._epochs[-1]:
@@ -289,12 +308,21 @@ class MGDTDDDetector:
             and hist_q_blended_t is not None
             and d3_blended_t < -hist_q_blended_t
         )
+        raw_t_stable = bool(
+            d3_raw_t is not None
+            and hist_q_raw_t is not None
+            and d3_raw_t >= -hist_q_raw_t
+            and current_mature
+        )
         candidate = bool(mature and persistent_eta_direction and raw_t_drift and blended_t_drift)
 
         confirmed_this_step = False
         cancelled_this_step = False
         prev_state = self.state
-        if prev_state == "CONFIRMED":
+        if not armed:
+            next_state = prev_state
+            event = "DISARMED_MONITOR"
+        elif prev_state == "CONFIRMED":
             next_state = "CONFIRMED"
             event = "STAY_CONFIRMED"
         elif prev_state == "PENDING":
@@ -325,11 +353,13 @@ class MGDTDDDetector:
 
         self.state = next_state
         self._prev_mature = current_mature
-        if (
-            d3_raw_t is not None
+        history_recorded = bool(
+            record_history
+            and d3_raw_t is not None
             and d3_blended_t is not None
             and epoch >= self.config.first_post_ramp_window_epoch
-        ):
+        )
+        if history_recorded:
             self._hist_d3_raw_t.append(d3_raw_t)
             self._hist_d3_blended_t.append(d3_blended_t)
 
@@ -355,9 +385,201 @@ class MGDTDDDetector:
             history_window_count=hist_count,
             raw_T_drift=raw_t_drift,
             blended_T_drift=blended_t_drift,
+            raw_T_stable=raw_t_stable,
+            history_recorded=history_recorded,
             candidate=candidate,
             confirmed_this_step=confirmed_this_step,
             cancelled_this_step=cancelled_this_step,
             state=next_state,
             transition_event=event,
+        )
+
+
+@dataclass(frozen=True)
+class TransitionControllerConfig:
+    base_alpha_pi: float = 0.35
+    base_alpha_t: float = 0.35
+    pending_alpha_t: float = 0.10
+    confirmed_alpha_t: float = 0.0
+    recovery_alpha_t: float = 0.10
+    min_quarantine_steps: int = 2
+    max_quarantine_steps: int = 3
+    recovery_stable_steps: int = 2
+
+    def __post_init__(self) -> None:
+        for name, val in (
+            ("base_alpha_pi", self.base_alpha_pi),
+            ("base_alpha_t", self.base_alpha_t),
+            ("pending_alpha_t", self.pending_alpha_t),
+            ("confirmed_alpha_t", self.confirmed_alpha_t),
+            ("recovery_alpha_t", self.recovery_alpha_t),
+        ):
+            if not math.isfinite(val) or not 0.0 <= val <= 1.0:
+                raise ValueError(f"{name} must lie in [0, 1]")
+        if self.min_quarantine_steps < 1 or self.max_quarantine_steps < self.min_quarantine_steps:
+            raise ValueError("Require 1 <= min_quarantine_steps <= max_quarantine_steps")
+        if self.recovery_stable_steps < 1:
+            raise ValueError("recovery_stable_steps must be >= 1")
+
+
+@dataclass(frozen=True)
+class TransitionControllerStep:
+    epoch: int
+    controller_state_before: str
+    controller_state_after: str
+    controller_event: str
+    alpha_pi_applied: float
+    alpha_t_applied: float
+    next_alpha_pi: float
+    next_alpha_t: float
+    history_eligible: bool
+    quarantine_steps_taken: int
+    quarantine_raw_stable_streak: int
+    recovery_raw_stable_streak: int
+    detector_decision: MGDTDDDecision
+
+
+class TransitionUpdateController:
+    """Finite-quarantine, recoverable transition-blend controller driven by MG-DTDD.
+
+    Separation of concerns:
+    - MGDTDDDetector detects causal drift and tracks pre-intervention P90 history.
+    - TransitionUpdateController governs alpha_T across NORMAL / PENDING /
+      CONFIRMED / RECOVERY while keeping alpha_pi independent (0.35) and
+      preventing non-NORMAL updates from contaminating the P90 baseline.
+    """
+
+    def __init__(
+        self,
+        detector_config: Optional[MGDTDDConfig] = None,
+        controller_config: Optional[TransitionControllerConfig] = None,
+    ):
+        self.detector = MGDTDDDetector(detector_config)
+        self.config = controller_config or TransitionControllerConfig()
+        self.state: str = "NORMAL"
+        self._next_alpha_t: float = float(self.config.base_alpha_t)
+        self.quarantine_steps_taken: int = 0
+        self.quarantine_raw_stable_streak: int = 0
+        self.recovery_raw_stable_streak: int = 0
+
+    def current_alphas(self) -> Tuple[float, float]:
+        """Return (alpha_pi, alpha_t) to apply on the upcoming EM update."""
+        return float(self.config.base_alpha_pi), float(self._next_alpha_t)
+
+    def _advance_state_machine(
+        self,
+        prev_state: str,
+        alpha_pi_applied: float,
+        alpha_t_applied: float,
+        history_eligible: bool,
+        det_dec: MGDTDDDecision,
+    ) -> TransitionControllerStep:
+        if prev_state == "NORMAL":
+            if det_dec.transition_event == "ENTER_PENDING":
+                self.state = "PENDING"
+                self._next_alpha_t = float(self.config.pending_alpha_t)
+                event = "NORMAL_TO_PENDING"
+            else:
+                self.state = "NORMAL"
+                self._next_alpha_t = float(self.config.base_alpha_t)
+                event = "STAY_NORMAL"
+        elif prev_state == "PENDING":
+            if det_dec.transition_event == "CONFIRMED":
+                self.state = "CONFIRMED"
+                self.quarantine_steps_taken = 0
+                self.quarantine_raw_stable_streak = 0
+                self._next_alpha_t = float(self.config.confirmed_alpha_t)
+                event = "PENDING_TO_CONFIRMED"
+            else:
+                self.state = "NORMAL"
+                self.detector.reset_recent_window_for_rearm()
+                self._next_alpha_t = float(self.config.base_alpha_t)
+                event = "PENDING_TO_CANCELLED"
+        elif prev_state == "CONFIRMED":
+            self.quarantine_steps_taken += 1
+            if det_dec.raw_T_stable:
+                self.quarantine_raw_stable_streak += 1
+            else:
+                self.quarantine_raw_stable_streak = 0
+            early_exit = (
+                self.quarantine_steps_taken >= self.config.min_quarantine_steps
+                and self.quarantine_raw_stable_streak >= self.config.recovery_stable_steps
+            )
+            max_exit = self.quarantine_steps_taken >= self.config.max_quarantine_steps
+            if early_exit or max_exit:
+                self.state = "RECOVERY"
+                self.recovery_raw_stable_streak = 0
+                self._next_alpha_t = float(self.config.recovery_alpha_t)
+                event = "CONFIRMED_TO_RECOVERY_STABLE" if early_exit else "CONFIRMED_TO_RECOVERY_MAX_STEPS"
+            else:
+                self.state = "CONFIRMED"
+                self._next_alpha_t = float(self.config.confirmed_alpha_t)
+                event = "STAY_CONFIRMED"
+        elif prev_state == "RECOVERY":
+            if det_dec.raw_T_stable:
+                self.recovery_raw_stable_streak += 1
+            else:
+                self.recovery_raw_stable_streak = 0
+            if self.recovery_raw_stable_streak >= self.config.recovery_stable_steps:
+                self.state = "NORMAL"
+                self.detector.reset_recent_window_for_rearm()
+                self._next_alpha_t = float(self.config.base_alpha_t)
+                event = "RECOVERY_TO_NORMAL"
+            else:
+                self.state = "RECOVERY"
+                self._next_alpha_t = float(self.config.recovery_alpha_t)
+                event = "STAY_RECOVERY"
+        else:
+            raise RuntimeError(f"Unknown controller state: {prev_state}")
+
+        return TransitionControllerStep(
+            epoch=det_dec.epoch,
+            controller_state_before=prev_state,
+            controller_state_after=self.state,
+            controller_event=event,
+            alpha_pi_applied=alpha_pi_applied,
+            alpha_t_applied=alpha_t_applied,
+            next_alpha_pi=float(self.config.base_alpha_pi),
+            next_alpha_t=float(self._next_alpha_t),
+            history_eligible=history_eligible,
+            quarantine_steps_taken=self.quarantine_steps_taken,
+            quarantine_raw_stable_streak=self.quarantine_raw_stable_streak,
+            recovery_raw_stable_streak=self.recovery_raw_stable_streak,
+            detector_decision=det_dec,
+        )
+
+    def observe_update(
+        self,
+        *,
+        epoch: int,
+        f_top20: float,
+        f_all_macro: float,
+        raw_prior: np.ndarray,
+        raw_transition: np.ndarray,
+        blended_prior: np.ndarray,
+        blended_transition: np.ndarray,
+        alpha_t_applied: Optional[float] = None,
+    ) -> TransitionControllerStep:
+        """Advance controller after applying current_alphas() to compute blended (pi, T)."""
+        prev_state = self.state
+        applied_t = float(self._next_alpha_t if alpha_t_applied is None else alpha_t_applied)
+        applied_pi = float(self.config.base_alpha_pi)
+        history_eligible = bool(
+            prev_state == "NORMAL"
+            and math.isclose(applied_t, self.config.base_alpha_t, rel_tol=0.0, abs_tol=1e-12)
+        )
+        armed = prev_state in ("NORMAL", "PENDING")
+        det_dec = self.detector.observe(
+            epoch=epoch,
+            f_top20=f_top20,
+            f_all_macro=f_all_macro,
+            raw_prior=raw_prior,
+            raw_transition=raw_transition,
+            blended_prior=blended_prior,
+            blended_transition=blended_transition,
+            record_history=history_eligible,
+            armed=armed,
+        )
+        return self._advance_state_machine(
+            prev_state, applied_pi, applied_t, history_eligible, det_dec
         )

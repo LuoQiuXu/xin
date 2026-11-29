@@ -223,6 +223,53 @@ def estimate_anchored_transition_and_prior(
 
 
 @torch.no_grad()
+def blend_prior(
+    current_prior: torch.Tensor,
+    target_prior: torch.Tensor,
+    *,
+    blend_alpha: float = 0.35,
+    eps: float = 1e-8,
+) -> torch.Tensor:
+    """Smoothly update clean prior pi with independent blend coefficient."""
+    if not math.isfinite(blend_alpha) or not 0.0 <= blend_alpha <= 1.0:
+        raise ValueError("prior blend_alpha must be in [0, 1]")
+    alpha = float(blend_alpha)
+    cur_pi = torch.as_tensor(current_prior, dtype=torch.float64)
+    tgt_pi = torch.as_tensor(target_prior, dtype=torch.float64, device=cur_pi.device)
+    if cur_pi.ndim != 1 or tgt_pi.shape != cur_pi.shape:
+        raise ValueError("Prior vectors must be matching 1-D tensors")
+    if alpha == 0.0:
+        return cur_pi.detach().clone()
+    cur_pi = cur_pi / cur_pi.sum().clamp_min(eps)
+    tgt_pi = tgt_pi / tgt_pi.sum().clamp_min(eps)
+    new_pi = ((1.0 - alpha) * cur_pi + alpha * tgt_pi).clamp_min(eps)
+    return new_pi / new_pi.sum()
+
+
+@torch.no_grad()
+def blend_transition(
+    current_transition: torch.Tensor,
+    target_transition: torch.Tensor,
+    *,
+    blend_alpha: float = 0.35,
+    eps: float = 1e-8,
+) -> torch.Tensor:
+    """Smoothly update row-stochastic transition T; alpha=0 leaves T untouched."""
+    if not math.isfinite(blend_alpha) or not 0.0 <= blend_alpha <= 1.0:
+        raise ValueError("transition blend_alpha must be in [0, 1]")
+    alpha = float(blend_alpha)
+    cur_t = torch.as_tensor(current_transition, dtype=torch.float64)
+    tgt_t = torch.as_tensor(target_transition, dtype=torch.float64, device=cur_t.device)
+    if cur_t.ndim != 2 or cur_t.shape[0] != cur_t.shape[1] or tgt_t.shape != cur_t.shape:
+        raise ValueError("Transition matrices must be matching square [K, K] tensors")
+    if alpha == 0.0:
+        return cur_t.detach().clone()
+    cur_t = _normalize_rows(cur_t, eps=eps)
+    tgt_t = _normalize_rows(tgt_t, eps=eps)
+    return _normalize_rows((1.0 - alpha) * cur_t + alpha * tgt_t, eps=eps)
+
+
+@torch.no_grad()
 def blend_transition_and_prior(
     current_prior: torch.Tensor,
     current_transition: torch.Tensor,
@@ -230,31 +277,15 @@ def blend_transition_and_prior(
     target_transition: torch.Tensor,
     *,
     blend_alpha: float = 0.35,
+    prior_blend_alpha: Optional[float] = None,
+    transition_blend_alpha: Optional[float] = None,
     eps: float = 1e-8,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Smoothly update online (pi, T) toward the newest EM estimate."""
-    if not math.isfinite(blend_alpha) or not 0.0 < blend_alpha <= 1.0:
-        raise ValueError("blend_alpha must be in (0, 1]")
-    alpha = float(blend_alpha)
-    cur_pi = torch.as_tensor(current_prior, dtype=torch.float64)
-    tgt_pi = torch.as_tensor(target_prior, dtype=torch.float64, device=cur_pi.device)
-    cur_t = torch.as_tensor(current_transition, dtype=torch.float64, device=cur_pi.device)
-    tgt_t = torch.as_tensor(target_transition, dtype=torch.float64, device=cur_pi.device)
-
-    if cur_pi.ndim != 1 or tgt_pi.shape != cur_pi.shape:
-        raise ValueError("Prior vectors must be matching 1-D tensors")
-    k = cur_pi.numel()
-    if cur_t.shape != (k, k) or tgt_t.shape != (k, k):
-        raise ValueError("Transition matrices must have matching [K, K] shapes")
-
-    cur_pi = cur_pi / cur_pi.sum().clamp_min(eps)
-    tgt_pi = tgt_pi / tgt_pi.sum().clamp_min(eps)
-    cur_t = _normalize_rows(cur_t, eps=eps)
-    tgt_t = _normalize_rows(tgt_t, eps=eps)
-
-    new_pi = ((1.0 - alpha) * cur_pi + alpha * tgt_pi).clamp_min(eps)
-    new_pi = new_pi / new_pi.sum()
-    new_t = _normalize_rows((1.0 - alpha) * cur_t + alpha * tgt_t, eps=eps)
+    """Smoothly update online (pi, T) with shared or independent blend coefficients."""
+    alpha_pi = float(blend_alpha if prior_blend_alpha is None else prior_blend_alpha)
+    alpha_t = float(blend_alpha if transition_blend_alpha is None else transition_blend_alpha)
+    new_pi = blend_prior(current_prior, target_prior, blend_alpha=alpha_pi, eps=eps)
+    new_t = blend_transition(current_transition, target_transition, blend_alpha=alpha_t, eps=eps)
     return new_pi, new_t
 
 
