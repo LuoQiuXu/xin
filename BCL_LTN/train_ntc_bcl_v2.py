@@ -575,6 +575,24 @@ def build_transition_controller(args: argparse.Namespace) -> Optional[Transition
     return TransitionUpdateController(det_cfg, ctrl_cfg)
 
 
+def resolve_calibration_transition_source(
+    args: argparse.Namespace,
+    controller: Optional[TransitionUpdateController] = None,
+) -> str:
+    """Resolve which transition matrix ('raw' or 'effective') feeds calibrate_clean_prior()."""
+    explicit = getattr(args, "prior_calibration_transition_source", None)
+    is_mg = controller is not None or getattr(args, "module_a_mode", "none") == "mg_dtdd"
+    if explicit is None:
+        return "effective" if is_mg else "raw"
+    if is_mg and explicit != "effective":
+        raise ValueError(
+            "MG-DTDD transition controller requires --prior-calibration-transition-source effective"
+        )
+    if explicit not in ("raw", "effective"):
+        raise ValueError(f"Unsupported calibration transition source: {explicit}")
+    return str(explicit)
+
+
 def execute_controlled_em_update(
     *,
     epoch: int,
@@ -586,7 +604,7 @@ def execute_controlled_em_update(
     args: argparse.Namespace,
     controller: Optional[TransitionUpdateController],
 ) -> Dict[str, object]:
-    """Run PiW-EstT, optional MG-DTDD T control, T_effective prior calibration, and blending."""
+    """Run PiW-EstT, optional MG-DTDD T control, raw/effective T prior calibration, and blending."""
     fit_stats = observed_fit_statistics(probs, obs_tensor)
     reference_prior = cur_prior.detach().clone()
     est = estimate_anchored_transition_and_prior(
@@ -598,50 +616,38 @@ def execute_controlled_em_update(
         reference_prior=reference_prior,
     )
 
+    cal_source = resolve_calibration_transition_source(args, controller)
     if controller is None:
         alpha_pi_applied = float(args.transition_blend)
         alpha_t_applied = float(args.transition_blend)
-        calibration_transition = est.transition
-        calibrated_prior, calibration_diag = calibrate_clean_prior(
-            observed_counts_tensor,
-            calibration_transition,
-            est.clean_prior,
-            prior_min=float(args.prior_min_count) / float(N),
-            lambda_h=args.prior_calibration_lambda,
-            max_iter=args.prior_calibration_max_iter,
-            tolerance=args.prior_calibration_tolerance,
-        )
-        new_prior, new_transition = blend_transition_and_prior(
-            cur_prior,
-            cur_transition,
-            calibrated_prior,
-            est.transition,
-            prior_blend_alpha=alpha_pi_applied,
-            transition_blend_alpha=alpha_t_applied,
-        )
-        ctrl_dict = None
     else:
         alpha_pi_applied, alpha_t_applied = controller.current_alphas()
-        new_transition = blend_transition(
-            cur_transition,
-            est.transition,
-            blend_alpha=alpha_t_applied,
-        )
-        calibration_transition = new_transition
-        calibrated_prior, calibration_diag = calibrate_clean_prior(
-            observed_counts_tensor,
-            calibration_transition,
-            est.clean_prior,
-            prior_min=float(args.prior_min_count) / float(N),
-            lambda_h=args.prior_calibration_lambda,
-            max_iter=args.prior_calibration_max_iter,
-            tolerance=args.prior_calibration_tolerance,
-        )
-        new_prior = blend_prior(
-            cur_prior,
-            calibrated_prior,
-            blend_alpha=alpha_pi_applied,
-        )
+
+    # Keep G3-E (controller=None, cal_source='effective', alpha=0.35) bitwise identical
+    # to G4 during NORMAL by sharing exact blend_transition -> calibrate -> blend_prior order.
+    new_transition = blend_transition(
+        cur_transition,
+        est.transition,
+        blend_alpha=alpha_t_applied,
+    )
+    calibration_transition = new_transition if cal_source == "effective" else est.transition
+    calibrated_prior, calibration_diag = calibrate_clean_prior(
+        observed_counts_tensor,
+        calibration_transition,
+        est.clean_prior,
+        prior_min=float(args.prior_min_count) / float(N),
+        lambda_h=args.prior_calibration_lambda,
+        max_iter=args.prior_calibration_max_iter,
+        tolerance=args.prior_calibration_tolerance,
+    )
+    new_prior = blend_prior(
+        cur_prior,
+        calibrated_prior,
+        blend_alpha=alpha_pi_applied,
+    )
+    if controller is None:
+        ctrl_dict = None
+    else:
         ctrl_step = controller.observe_update(
             epoch=epoch,
             f_top20=float(fit_stats["f_top20"]),
@@ -664,6 +670,7 @@ def execute_controlled_em_update(
         "calibrated_prior": calibrated_prior,
         "calibration_diag": calibration_diag,
         "calibration_transition": calibration_transition,
+        "calibration_transition_source": cal_source,
         "calibrated_noise_rate": calibrated_noise_rate,
         "new_prior": new_prior,
         "new_transition": new_transition,
@@ -764,9 +771,12 @@ def run_gpu_smoke(
             em_test = {
                 "raw_em_noise_rate": est.estimated_noise_rate,
                 "calibrated_noise_rate": upd["calibrated_noise_rate"],
+                "calibration_transition_source": upd["calibration_transition_source"],
                 "alpha_pi_applied": upd["alpha_pi_applied"],
                 "alpha_t_applied": upd["alpha_t_applied"],
                 "module_a": upd["module_a"],
+                "student_state_sha256": state_dict_sha256(model.state_dict()),
+                "ema_state_sha256": state_dict_sha256(ema_teacher.model.state_dict()),
                 "em_iterations": est.iterations,
                 "em_converged": est.converged,
                 "blended_prior_min": float(new_pi.min().item()),
@@ -980,7 +990,11 @@ def offline_truth_and_estimator_audit(
             raw_pi = arr["raw_em_prior"].astype(np.float64)
             raw_t = arr["raw_em_transition"].astype(np.float64)
             calibrated_pi = arr["calibrated_prior"].astype(np.float64)
-            cal_t = t_hat if "alpha_t_applied" in arr.files else raw_t
+            if "calibration_transition_source" in arr.files:
+                cal_source = str(arr["calibration_transition_source"].item())
+                cal_t = t_hat if cal_source == "effective" else raw_t
+            else:
+                cal_t = t_hat if "alpha_t_applied" in arr.files else raw_t
         pi_kl = float(np.sum(pi_true * np.log((pi_true + pi_eps) / (pi_hat + pi_eps))))
         raw_kl = float(np.sum(pi_true * np.log((pi_true + pi_eps) / (raw_pi + pi_eps))))
         calibrated_kl = float(
@@ -1107,6 +1121,15 @@ def write_v2_report(
         getattr(args, "module_a_mode", "none") == "mg_dtdd"
         or any(stats.get("module_a") is not None for _, stats in fit_rows)
     )
+    is_g3e = (
+        not is_g4
+        and (
+            getattr(args, "prior_calibration_transition_source", None) == "effective"
+            or any(stats.get("calibration_transition_source") == "effective" for _, stats in fit_rows)
+        )
+    )
+    version_tag = "G4" if is_g4 else ("G3-E" if is_g3e else "G3")
+    cal_t_source = "effective" if (is_g4 or is_g3e) else "raw"
     module_a_line = (
         (
             f"- Module A (`mg_dtdd`): Maturity-Gated Dual-Transition Drift Detector + independent `alpha_T` controller "
@@ -1121,12 +1144,12 @@ def write_v2_report(
         else "- No DEATG, no temporal probability smoothing, and no epoch-based transition freeze; fit statistics are diagnostics only."
     )
     lines = [
-        f"# NTC-BCL v2.1 {'G4' if is_g4 else 'G3'} Report — {args.regime}",
+        f"# NTC-BCL v2.1 {version_tag} Report — {args.regime}",
         "",
         f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
         "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
         f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
-        f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N) + transition blend={args.transition_blend}",
+        f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + transition blend={args.transition_blend}",
         module_a_line,
         "",
     ]
@@ -1207,7 +1230,11 @@ def write_v2_report(
         f"- Prototype off-diag cosine (raw input) mean / max: `{proto['raw_mean_offdiag_cosine']:.4f}` / `{proto['raw_max_offdiag_cosine']:.4f}`",
         f"- Soft-BCL q entropy mean: `{last['q_entropy_mean']:.4f}` | min denominator weight: `{last['denominator_weight_min']:.4f}` | anchor positive mass mean: `{last['anchor_positive_mass_mean']:.4f}`",
     ])
-    report_name = "NTC_BCL_V21_G4_REPORT.md" if is_g4 else "NTC_BCL_V21_G3_REPORT.md"
+    report_name = (
+        "NTC_BCL_V21_G4_REPORT.md"
+        if is_g4
+        else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+    )
     (output_dir / report_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -1257,6 +1284,7 @@ def train_v2(args: argparse.Namespace) -> None:
     dataset, observed_counts, regime_manifest = load_regime_observed_inputs(
         regime_dir, args.data_root, args.indices_file
     )
+    cal_transition_source = resolve_calibration_transition_source(args)
     init_state, init_meta = verified_seed42_initialization(args.base_root)
     provenance = {
         **source_prov,
@@ -1274,6 +1302,7 @@ def train_v2(args: argparse.Namespace) -> None:
             "prior_pseudocount": args.prior_pseudocount,
             "transition_blend": args.transition_blend,
             "module_a_mode": getattr(args, "module_a_mode", "none"),
+            "prior_calibration_transition_source": cal_transition_source,
             "module_b": "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor",
             "prior_calibration_lambda_h": args.prior_calibration_lambda,
             "prior_min_count": args.prior_min_count,
@@ -1463,11 +1492,15 @@ def train_v2(args: argparse.Namespace) -> None:
                         f_all_macro=np.asarray(fit_stats["f_all_macro"], dtype=np.float64),
                         alpha_pi_applied=np.asarray(upd["alpha_pi_applied"], dtype=np.float64),
                         alpha_t_applied=np.asarray(upd["alpha_t_applied"], dtype=np.float64),
+                        calibration_transition_source=np.asarray(upd["calibration_transition_source"]),
                     )
                 em_meta = {
                     "epoch": epoch,
+                    "student_state_sha256": state_dict_sha256(model.state_dict()),
+                    "ema_state_sha256": state_dict_sha256(ema_teacher.model.state_dict()),
                     "raw_estimated_noise_rate": est.estimated_noise_rate,
                     "calibrated_estimated_noise_rate": upd["calibrated_noise_rate"],
+                    "calibration_transition_source": upd["calibration_transition_source"],
                     "blended_estimated_noise_rate": float(
                         1.0 - (cur_prior * cur_transition.diag()).sum().item()
                     ),
@@ -1720,6 +1753,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--prior-min-count", type=float, default=3.0)
     parser.add_argument("--prior-calibration-max-iter", type=int, default=200)
     parser.add_argument("--prior-calibration-tolerance", type=float, default=1e-8)
+    parser.add_argument(
+        "--prior-calibration-transition-source",
+        choices=("raw", "effective"),
+        default=None,
+        help="Transition matrix passed into calibrate_clean_prior ('raw' for G3, 'effective' for G3-E / G4).",
+    )
     parser.add_argument("--support-floor-ratio", type=float, default=0.5)
     parser.add_argument("--denominator-epsilon", type=float, default=1e-6)
     parser.add_argument("--q-temperature", type=float, default=1.0)

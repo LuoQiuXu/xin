@@ -360,6 +360,7 @@ def test_execute_controlled_em_update_confirmed_freeze_and_t_effective_calibrati
 def test_g4_cli_args_and_provenance_sources():
     args = train_mod.parse_args(["--output", "out_g4", "--module-a-mode", "mg_dtdd"])
     assert args.module_a_mode == "mg_dtdd"
+    assert train_mod.resolve_calibration_transition_source(args) == "effective"
     assert args.mg_pending_transition_blend == pytest.approx(0.10)
     assert args.mg_confirmed_transition_blend == pytest.approx(0.0)
     assert args.mg_recovery_transition_blend == pytest.approx(0.10)
@@ -367,5 +368,105 @@ def test_g4_cli_args_and_provenance_sources():
     assert args.mg_max_quarantine_steps == 3
     assert args.mg_recovery_stable_steps == 2
 
+    args_g3 = train_mod.parse_args(["--output", "out_g3"])
+    assert train_mod.resolve_calibration_transition_source(args_g3) == "raw"
+
+    args_g3e = train_mod.parse_args([
+        "--output", "out_g3e", "--module-a-mode", "none",
+        "--prior-calibration-transition-source", "effective",
+    ])
+    assert train_mod.resolve_calibration_transition_source(args_g3e) == "effective"
+
+    bad_args = train_mod.parse_args([
+        "--output", "out_bad", "--module-a-mode", "mg_dtdd",
+        "--prior-calibration-transition-source", "raw",
+    ])
+    with pytest.raises(ValueError):
+        train_mod.resolve_calibration_transition_source(bad_args)
+
     prov = train_mod.collect_source_provenance()
     assert "BCL_LTN/mg_dtdd_detector.py" in prov["v2_source_sha256"]
+
+
+def test_g3e_matches_g4_normal_bitwise_and_writes_g3e_report(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    k = 10
+    n_per_class = torch.tensor([60, 50, 40, 35, 30, 25, 20, 15, 12, 8], dtype=torch.float64)
+    total_n = int(n_per_class.sum().item())
+    monkeypatch.setattr(train_mod, "N", total_n)
+
+    obs_labels = torch.cat([torch.full((int(c.item()),), i, dtype=torch.long) for i, c in enumerate(n_per_class)])
+    probs = torch.full((total_n, k), 0.02 / float(k - 1), dtype=torch.float64)
+    probs[torch.arange(total_n), obs_labels] = 0.98
+    probs[:, 0] += 0.03
+    probs = probs / probs.sum(dim=1, keepdim=True)
+
+    cur_prior = n_per_class / float(total_n)
+    cur_transition = torch.eye(k, dtype=torch.float64)
+
+    common = dict(
+        confidence_power=2.0,
+        shrinkage_mass=10.0,
+        prior_pseudocount=1.0,
+        prior_min_count=3.0,
+        prior_calibration_lambda=1.0,
+        prior_calibration_max_iter=200,
+        prior_calibration_tolerance=1e-8,
+        transition_blend=0.35,
+    )
+    args_g3 = SimpleNamespace(module_a_mode="none", prior_calibration_transition_source="raw", **common)
+    args_g3e = SimpleNamespace(module_a_mode="none", prior_calibration_transition_source="effective", **common)
+    args_g4 = SimpleNamespace(module_a_mode="mg_dtdd", prior_calibration_transition_source=None, **common)
+
+    ctrl = _make_controller(min_history_windows=5)
+    u_g3 = train_mod.execute_controlled_em_update(
+        epoch=20, probs=probs, obs_tensor=obs_labels, observed_counts_tensor=n_per_class,
+        cur_prior=cur_prior, cur_transition=cur_transition, args=args_g3, controller=None,
+    )
+    u_g3e = train_mod.execute_controlled_em_update(
+        epoch=20, probs=probs, obs_tensor=obs_labels, observed_counts_tensor=n_per_class,
+        cur_prior=cur_prior, cur_transition=cur_transition, args=args_g3e, controller=None,
+    )
+    u_g4 = train_mod.execute_controlled_em_update(
+        epoch=20, probs=probs, obs_tensor=obs_labels, observed_counts_tensor=n_per_class,
+        cur_prior=cur_prior, cur_transition=cur_transition, args=args_g4, controller=ctrl,
+    )
+
+    assert u_g3["calibration_transition_source"] == "raw"
+    assert u_g3e["calibration_transition_source"] == "effective"
+    assert u_g4["calibration_transition_source"] == "effective"
+    assert u_g4["module_a"]["controller_state_after"] == "NORMAL"
+    assert torch.equal(u_g3e["new_transition"], u_g4["new_transition"])
+    assert torch.equal(u_g3e["calibrated_prior"], u_g4["calibrated_prior"])
+    assert torch.equal(u_g3e["new_prior"], u_g4["new_prior"])
+    assert u_g3e["calibrated_noise_rate"] == u_g4["calibrated_noise_rate"]
+    # G3 (raw) must already differ from G3-E / G4 (effective) at Ep20
+    assert not torch.allclose(u_g3["calibrated_prior"], u_g3e["calibrated_prior"])
+
+    # Verify write_v2_report creates NTC_BCL_V21_G3E_REPORT.md for G3-E runs
+    full_args = train_mod.parse_args([
+        "--output", str(tmp_path), "--module-a-mode", "none",
+        "--prior-calibration-transition-source", "effective",
+    ])
+    em_entry = {
+        "raw_estimated_noise_rate": u_g3e["est"].estimated_noise_rate,
+        "calibrated_estimated_noise_rate": u_g3e["calibrated_noise_rate"],
+        "calibration_transition_source": "effective",
+        "blended_estimated_noise_rate": 0.25,
+        "blended_prior_min": float(u_g3e["new_prior"].min().item()),
+        **u_g3e["fit_stats"],
+        "module_a": None,
+    }
+    hist = [{
+        "epoch": 20, "q_entropy_mean": 0.5, "denominator_weight_min": 1.0,
+        "anchor_positive_mass_mean": 0.2, "em_update": em_entry,
+        "prototype_health": {
+            "classifier_weight_norm_min": 0.5, "classifier_weight_norm_median": 0.8,
+            "classifier_weight_norm_max": 1.2, "small_weight_count": 0,
+            "dir_mean_offdiag_cosine": 0.1, "dir_max_offdiag_cosine": 0.2,
+            "raw_mean_offdiag_cosine": 0.1, "raw_max_offdiag_cosine": 0.2,
+        },
+    }]
+    train_mod.write_v2_report(tmp_path, full_args, hist, {"student_rows": [], "em_audit_rows": [], "realized_noise_rate": 0.4}, None)
+    rep_path = tmp_path / "NTC_BCL_V21_G3E_REPORT.md"
+    assert rep_path.is_file()
+    assert "NTC-BCL v2.1 G3-E Report" in rep_path.read_text(encoding="utf-8")
