@@ -1,0 +1,114 @@
+{
+  "config": {
+    "f_top20_threshold": 0.5,
+    "f_all_macro_threshold": 0.4,
+    "window_steps": 3,
+    "quantile": 0.9,
+    "min_history_windows": 5,
+    "warmup_epochs": 20,
+    "semantic_ramp_epochs": 20,
+    "estimate_interval": 5,
+    "rolling_history_windows": null,
+    "use_chance_corrected_maturity": false,
+    "num_classes": 100
+  },
+  "first_post_ramp_window_epoch": 55,
+  "acceptance": {
+    "cifar100n_real_ep170_pending": true,
+    "cifar100n_real_ep175_confirmed": true,
+    "cifar100n_real_ep110_no_intervention": true,
+    "sym04_ep160_195_no_trigger": true,
+    "sym04_zero_triggers_overall": true,
+    "official_test_opens_zero": true,
+    "truth_opens_zero": true
+  },
+  "summaries": {
+    "cifar100n_real": {
+      "total_em_steps": 36,
+      "pending_epochs": [
+        170
+      ],
+      "confirmed_epochs": [
+        175
+      ],
+      "cancelled_epochs": [],
+      "ep110_state": "NORMAL",
+      "ep110_candidate": false,
+      "late_any_trigger_from_ep160": true
+    },
+    "sym04": {
+      "total_em_steps": 36,
+      "pending_epochs": [],
+      "confirmed_epochs": [],
+      "cancelled_epochs": [],
+      "ep110_state": "NORMAL",
+      "ep110_candidate": false,
+      "late_any_trigger_from_ep160": false
+    }
+  },
+  "cifar100n_ep170_decision": {
+    "epoch": 170,
+    "f_top20": 0.6178624228007294,
+    "f_all_macro": 0.5217466085510567,
+    "current_mature": true,
+    "mature": true,
+    "raw_eta": 0.2784170126777866,
+    "blended_eta": 0.292906670693309,
+    "d_raw_eta": -0.01093710425735639,
+    "d_raw_T": -0.010796945580088988,
+    "d_raw_pi": -0.00014015867726741227,
+    "d_blended_eta": -0.008431173774899658,
+    "d_blended_T": -0.007967773873792569,
+    "d_blended_pi": -0.00046339990110707337,
+    "persistent_eta_direction": true,
+    "d3_raw_T": -0.0287117804690364,
+    "d3_blended_T": -0.01622741553514775,
+    "hist_q_raw_T": 0.017501718771592584,
+    "hist_q_blended_T": 0.011496092420199472,
+    "history_window_count": 23,
+    "raw_T_drift": true,
+    "blended_T_drift": true,
+    "candidate": true,
+    "confirmed_this_step": false,
+    "cancelled_this_step": false,
+    "state": "PENDING",
+    "transition_event": "ENTER_PENDING"
+  },
+  "cifar100n_ep175_decision": {
+    "epoch": 175,
+    "f_top20": 0.6294094935246327,
+    "f_all_macro": 0.5316402381409292,
+    "current_mature": true,
+    "mature": true,
+    "raw_eta": 0.2727400087219114,
+    "blended_eta": 0.2856343865967541,
+    "d_raw_eta": -0.005677003955875226,
+    "d_raw_T": -0.006543493750064017,
+    "d_raw_pi": 0.0008664897941887842,
+    "d_blended_eta": -0.007272284096554893,
+    "d_blended_T": -0.007343371533643407,
+    "d_blended_pi": 7.108743708835794e-05,
+    "persistent_eta_direction": true,
+    "d3_raw_T": -0.03318329493655704,
+    "d3_blended_T": -0.02196572606049376,
+    "hist_q_raw_T": 0.023034487878980762,
+    "hist_q_blended_T": 0.013047944306683799,
+    "history_window_count": 24,
+    "raw_T_drift": true,
+    "blended_T_drift": true,
+    "candidate": true,
+    "confirmed_this_step": true,
+    "cancelled_this_step": false,
+    "state": "CONFIRMED",
+    "transition_event": "CONFIRMED"
+  },
+  "sensitivity": {
+    "total_configs": 80,
+    "passing_configs": 80
+  },
+  "official_test_opens": 0,
+  "truth_opens": {
+    "cifar100n_real": 0,
+    "sym04": 0
+  }
+}
