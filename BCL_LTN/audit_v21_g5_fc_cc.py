@@ -277,6 +277,41 @@ def _build_markdown(summary: Dict[str, object]) -> str:
         )
     lines.extend([
         "",
+        "## Noisy Gate Means, Few->Medium Risk & Effective Weight Mass",
+        "",
+        "| Candidate | Noisy Many raw→cal | Noisy Medium raw→cal | Noisy Few raw→cal | Few->Med raw r<0.5% | Clean Mass (Ma / Me / Fe) | Noisy Mass (Ma / Me / Fe) |",
+        "| --- | ---: | ---: | ---: | ---: | --- | --- |",
+    ])
+    for candidate in summary["candidates"]:
+        sub = candidate["subsets"]
+        def fmt_pair_n(key: str) -> str:
+            return f"{_fmt(sub[key]['raw_g_mean'], 4)}→{_fmt(sub[key]['calibrated_g_mean'], 4)}"
+        cln_mass = " / ".join(f"{sub[k]['calibrated_weight_mass']:.1f}" for k in ("Clean_Many", "Clean_Medium", "Clean_Few"))
+        nsy_mass = " / ".join(f"{sub[k]['calibrated_weight_mass']:.1f}" for k in ("Noisy_Many", "Noisy_Medium", "Noisy_Few"))
+        lines.append(
+            f"| {candidate['candidate']} | {fmt_pair_n('Noisy_Many')} | {fmt_pair_n('Noisy_Medium')} | "
+            f"{fmt_pair_n('Noisy_Few')} | {_fmt(candidate['few_to_medium_r_lt_05_pct'], 2)}% | "
+            f"{cln_mass} | {nsy_mass} |"
+        )
+    lines.extend([
+        "",
+        "## Estimated Prior Group Support, Offsets & Class-Count Range",
+        "",
+        "| Candidate | Anchor Support (Ma / Me / Fe) | Group Logit Offsets (Ma / Me / Fe) | Expected Count Range |",
+        "| --- | --- | --- | --- |",
+    ])
+    for candidate in summary["candidates"]:
+        cal = candidate["calibration"]
+        if "group_support" not in cal:
+            continue
+        sup = " / ".join(f"{v:.1f}" for v in cal["group_support"])
+        off = " / ".join(f"{v:.4f}" for v in cal["group_offsets"])
+        cnts = cal["expected_class_counts"]
+        lines.append(
+            f"| {candidate['candidate']} | {sup} | {off} | [{min(cnts):.2f}, {max(cnts):.2f}] |"
+        )
+    lines.extend([
+        "",
         "## Overall Reliability Calibration Diagnostics",
         "",
         "| Candidate | Brier raw→cal | ECE raw→cal | Noisy AUROC | Noisy AP |",
