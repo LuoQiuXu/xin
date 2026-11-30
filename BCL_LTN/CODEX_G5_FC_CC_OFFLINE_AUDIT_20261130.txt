@@ -1,0 +1,172 @@
+G5-FC-CC OFFLINE AUDIT — CODEX TASK
+====================================
+
+Repository:
+  LuoQiuXu/xin
+
+Required branch:
+  research/ntc-bcl-v21-g5-fc-class-conditional-calibration-20261130
+
+Base branch / causal baseline:
+  research/ntc-bcl-v21-g5-posterior-reliability-gate-20261130
+  base audit commit: 30ee30d8b2d98c08f2e0e79611314f0fadcca4a8
+
+CURRENT TASK
+------------
+Validate the new G5-FC-CC implementation and run ONLY the offline
+counterfactual gate audit. Do NOT launch the 200-epoch training run yet.
+
+SCIENTIFIC OBJECTIVE
+--------------------
+G5-FC (A1) lowered Student/EMA wrong-label memorization but created a head bias:
+the raw FC reliability gate gave Clean Few a substantially lower mean weight
+than Clean Many. G5-FC-CC adds a conservative class-conditional calibration
+of the EM posterior reliability before it is used as the FC-LC sample weight.
+
+The new mode must be:
+  --g5-mode fc_cc
+
+It must remain a single intervention:
+  * FC-LC sample weights only.
+  * No BCL semantic reliability gate.
+  * No pseudo-label replacement.
+  * No change to the FC likelihood / transition correction.
+  * No change to backbone, classifier, optimizer, batch sampling, data views,
+    EM estimator, prior/transition updates, or loss coefficients.
+  * Intervention starts at Ep161; Ep1-160 must remain bit-identical to G3-E/A1.
+
+IMPLEMENTATION SUMMARY
+----------------------
+The class-conditional correction:
+  1. Computes p_clean from the existing EM prior and EMA balanced probabilities.
+  2. Softly assigns each sample to Many/Medium/Few using p_clean mass.
+  3. Defines groups from estimated expected counts N*pi_hat, not hidden clean
+     labels and not observed labels.
+  4. Builds smooth high-reliability anchor weights from r_i only.
+  5. Estimates a global anchor logit center and shrunk group centers.
+  6. Applies positive-only, capped group offsets to logit(r_i).
+  7. Converts calibrated reliability to the existing bounded gate:
+       g_i = w_min + (1-w_min) * r_cal_i.
+
+This is a conservative counterfactual candidate, not an established improvement.
+Do not describe it as solving the tail bias until the experiments support that.
+
+STEP 0 — BRANCH AND PROVENANCE
+------------------------------
+1. Confirm the current branch is exactly the required branch.
+2. Confirm the branch is based on commit
+   30ee30d8b2d98c08f2e0e79611314f0fadcca4a8.
+3. Do not switch to, rewrite, or push changes onto the old G5 branch.
+4. Check git status --short; preserve unrelated user changes.
+
+STEP 1 — STATIC / CODE REVIEW
+-----------------------------
+Review:
+  BCL_LTN/ntc_bcl_v21_lsrg.py
+  BCL_LTN/train_ntc_bcl_v2.py
+  BCL_LTN/tests/test_g5_lsrg.py
+  BCL_LTN/audit_v21_g5_fc_cc.py
+
+Check specifically:
+  * G5Config validates all new calibration parameters.
+  * fc_cc activates FC sample weights and does NOT activate BCL gating.
+  * Raw r_i remains available for noise-detection diagnostics.
+  * The calibrated gate is detached, finite, and bounded in [w_min, 1].
+  * Class-group assignment uses N*pi_hat and soft p_clean membership.
+  * No clean/noisy truth is passed into the calibrator.
+  * The correction is positive-only and capped.
+  * Source-index / observed-label cache parity is unchanged.
+  * FC loss still normalizes by sum of sample weights within each batch.
+  * The new mode changes no other training path.
+  * Report writer has no undefined variables and records the full config.
+  * G5 snapshots save raw and calibrated gates plus soft group probabilities
+    and offsets for later audits.
+  * collect_source_provenance captures the changed source files.
+
+Fix any actual code defect found. Do not refactor unrelated code.
+
+STEP 2 — UNIT TESTS
+-------------------
+Run:
+  python -m pytest BCL_LTN/tests/test_g5_lsrg.py -q
+
+Also run focused NTC-BCL tests that directly cover the changed G5 trainer/config
+path. Do not launch full training.
+
+Required assertions:
+  * Exact Bayesian posterior test still passes.
+  * Source-index / observed-label parity test still passes.
+  * Calibration is detached and bounded.
+  * Under-supported groups receive zero correction.
+  * Positive-only capped correction works.
+  * Within a fixed group, reliability ordering is not inverted.
+  * fc_cc uses FC weighting and does not enable BCL gating.
+  * Ep160 cache initialization / Ep161 activation schedule remains valid.
+
+STEP 3 — OFFLINE COUNTERFACTUAL AUDIT
+-------------------------------------
+Run using the completed A1/G5-FC run:
+  python -m BCL_LTN.audit_v21_g5_fc_cc --device cuda:0
+
+If CUDA is unavailable, use --device cpu and record that fact.
+
+Expected baseline inputs:
+  BCL_LTN/outputs/NTC_BCL_V21_G5_A1_FC_cifar100n_real_seed42_20261130/
+    checkpoints/epoch_160.pth
+    em_snapshots/epoch_160.npz
+    run_summary.json
+
+The script must:
+  * Verify the Ep160 checkpoint SHA against run_summary.json.
+  * Recompute deterministic EMA TRAIN probabilities and p_clean.
+  * Construct every candidate gate BEFORE opening sealed TRAIN truth.
+  * Open only sealed TRAIN clean_labels.npy / is_noisy.npy for post-hoc metrics.
+  * Never read or evaluate official TEST.
+  * Never use hidden clean labels to estimate group membership or fit offsets.
+  * Never use hidden truth to select/tune a candidate automatically.
+  * Write:
+      BCL_LTN/outputs/NTC_BCL_V21_G5_FC_CC_OFFLINE_AUDIT_20261130/
+        g5_fc_cc_offline_audit.json
+        G5_FC_CC_OFFLINE_AUDIT_REPORT.md
+
+The audit reports must include:
+  * Clean/Noisy × Many/Medium/Few mean raw and calibrated gate weights.
+  * Clean Few / Clean Many gate ratio.
+  * Noisy Few->Medium gate mean and raw r<0.5 rate.
+  * Per-group noise AUROC and PR-AUC where both classes exist.
+  * Overall Brier score and ECE before/after calibration.
+  * Per-group effective weight mass.
+  * Estimated group support, group offsets, and expected class-count range.
+  * Explicit official_test_opens=0.
+
+Candidate configurations are pre-registered in the audit script. Report all
+candidates. Do not select the one with the best hidden-truth score or modify
+defaults after looking at the truth metrics. Use the audit only as a safety
+screen to decide whether the predeclared default is safe enough to train.
+
+STEP 4 — INTERPRETATION; NO FULL RUN YET
+---------------------------------------
+Do NOT start 200 epochs in this task.
+
+Return a concise report containing:
+  1. Exact branch and final HEAD SHA.
+  2. Files changed and commits created by Codex.
+  3. Unit-test command and pass/fail summary.
+  4. Offline audit output paths.
+  5. A table comparing FC_raw, CC_conservative, CC_default,
+     CC_low_threshold, and CC_high_threshold.
+  6. Whether Clean Few gate disparity narrows without materially increasing
+     Noisy Few->Medium gate weights.
+  7. Whether Brier/ECE and per-group AUROC/PR-AUC are preserved or improved.
+  8. Any failure, caveat, or insufficient-support group.
+
+Only after this audit is reviewed should a separate instruction authorize
+the matched A1-CC 200-epoch run.
+
+DO NOT:
+  * Run official TEST during the offline audit.
+  * Start any 200-epoch training in this task.
+  * Change G3-E/A1 baseline artifacts.
+  * Edit the old G5 branch.
+  * Use hidden truth in the training gate or calibration estimator.
+  * Claim a method improvement from offline gate statistics alone.
