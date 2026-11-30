@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import json
+
 import numpy as np
 import pytest
 import torch
@@ -126,3 +129,145 @@ def test_extract_state_logits_preserves_model_sha256():
     assert logits.shape == (8, 100)
     assert np.isfinite(logits).all()
     assert sha_after == audit_mod.state_dict_sha256(state)
+
+
+def test_clean_vs_noisy_preaudit_and_em_posterior_exact():
+    # Tie-aware AUROC check: positives at indices [1, 3] vs negatives [0, 2]
+    # Pairs: (0.5 vs 0.5)->0.5, (0.5 vs 0.2)->1.0, (0.9 vs 0.5)->1.0, (0.9 vs 0.2)->1.0 => 3.5/4
+    auroc = audit_mod.binary_auroc(
+        np.array([0.5, 0.5, 0.2, 0.9], dtype=np.float64),
+        np.array([False, True, False, True], dtype=bool),
+    )
+    assert auroc == pytest.approx(0.875, abs=1e-12)
+
+    prior = np.array([1.0 / 3, 1.0 / 3, 1.0 / 3], dtype=np.float64)
+    trans = np.array(
+        [
+            [0.8, 0.1, 0.1],
+            [0.1, 0.8, 0.1],
+            [0.1, 0.1, 0.8],
+        ],
+        dtype=np.float64,
+    )
+    em_out = audit_mod.compute_probs_entropy_and_em_clean_posterior(
+        logits=np.array([[0.0, 0.0, 4.0], [4.0, 0.0, 0.0]], dtype=np.float64),
+        observed_labels=np.array([0, 0], dtype=np.int64),
+        prior=prior,
+        transition=trans,
+    )
+    assert em_out["r_bayes_clean"][0] < 0.2
+    assert em_out["r_bayes_clean"][1] > 0.95
+
+    observed = np.array([0, 1, 1, 0, 0, 2], dtype=np.int64)
+    clean = np.array([0, 2, 2, 1, 0, 2], dtype=np.int64)
+    noisy = clean != observed
+    groups = {
+        "Many": np.array([0], dtype=np.int64),
+        "Medium": np.array([1], dtype=np.int64),
+        "Few": np.array([2], dtype=np.int64),
+    }
+    s_logits = np.array(
+        [
+            [0.0, 5.0, 0.0],  # 0: Clean Teacher_only (S->1, alt=1)
+            [0.0, 0.0, 5.0],  # 1: Noisy Few->Med Teacher_only (S->2, alt=2)
+            [0.0, 0.0, 5.0],  # 2: Noisy Few->Med Neither (S->2)
+            [0.0, 5.0, 0.0],  # 3: Noisy Medium->Many Neither (S->1)
+            [5.0, 0.0, 0.0],  # 4: Clean Both (S->0)
+            [0.0, 0.0, 5.0],  # 5: Clean Both (S->2)
+        ],
+        dtype=np.float64,
+    )
+    e_logits = np.array(
+        [
+            [6.0, 0.0, 0.0],  # 0: Clean Teacher_only (high pt ~ 0.995)
+            [0.0, 1.5, 1.0],  # 1: Noisy Teacher_only (moderate pt ~ 0.55)
+            [0.0, 0.0, 5.0],  # 2: Noisy Neither (max_pt >= 0.7 on class 2 != obs=1)
+            [0.0, 5.0, 0.0],  # 3: Noisy Neither
+            [5.0, 0.0, 0.0],  # 4: Clean Both
+            [0.0, 0.0, 5.0],  # 5: Clean Both
+        ],
+        dtype=np.float64,
+    )
+    preaudit = audit_mod.compute_clean_vs_noisy_preaudit(
+        regime="synthetic",
+        variant="G3-E",
+        epoch=160,
+        s_logits=s_logits,
+        e_logits=e_logits,
+        observed=observed,
+        clean=clean,
+        noisy=noisy,
+        groups=groups,
+        em_prior=prior,
+        em_transition=trans,
+        alt_cls_s_prev=np.array([1, 0, 2, 1, 2, 0], dtype=np.int64),
+        codes_next=np.array([3, 3, 3, 0, 3, 3], dtype=np.int64),
+        pred_s_next=np.array([0, 1, 1, 1, 0, 2], dtype=np.int64),
+    )
+
+    assert preaudit["base_noisy_pct"] == pytest.approx(50.0)
+    buckets = {r["subset"]: r for r in preaudit["clean_vs_noisy_buckets"]}
+    assert buckets["Clean"]["Teacher_only_count"] == 1
+    assert buckets["Clean"]["to_alt_cls_stable_pct"] == pytest.approx(100.0)
+    assert buckets["Noisy"]["Teacher_only_count"] == 1
+    assert buckets["Noisy"]["to_alt_cls_stable_pct"] == pytest.approx(0.0)
+    assert buckets["Noisy"]["to_next_both_count"] == 1
+
+    fm = preaudit["few_to_medium_coverage"]
+    assert fm["few_to_medium_noisy_count"] == 2
+    assert fm["epoch_buckets"]["Teacher_only"] == 1
+    assert fm["epoch_buckets"]["Neither"] == 1
+
+    enrich = {r["signal_gate"]: r for r in preaudit["enrichment_rows"]}
+    assert enrich["all_Teacher_only"]["total_selected"] == 2
+    assert enrich["all_Teacher_only"]["noisy_selected"] == 1
+    assert enrich["all_Teacher_only"]["noisy_precision_pct"] == pytest.approx(50.0)
+    assert enrich["all_Teacher_only"]["next_ep_new_noisy_mem_captured"] == 1
+    assert enrich["Neither (all)"]["total_selected"] == 2
+    assert enrich["Neither (all)"]["noisy_precision_pct"] == pytest.approx(100.0)
+
+    to_auc = preaudit["auroc_clean_vs_noisy_inside_teacher_only"]
+    assert to_auc["1_minus_p_obs_T_inside_Teacher_only"] == pytest.approx(1.0)
+
+
+def test_load_sealed_stage_a_receipt_validates_seal_leaks_and_hashes(tmp_path):
+    npz_path = tmp_path / "logits.npz"
+    np.savez(npz_path, student_logits=np.zeros((2, 3), dtype=np.float32))
+    npz_sha = hashlib.sha256(npz_path.read_bytes()).hexdigest()
+
+    base_receipt = {
+        "stage_a_sealed": True,
+        "truth_opens": 0,
+        "truth_denied": 0,
+        "official_test_opens": 0,
+        "official_test_denied": 0,
+        "extractions": [
+            {
+                "regime": "cifar100n_real",
+                "variant": "G3-E",
+                "epoch": 160,
+                "logits_npz_path": str(npz_path),
+                "logits_npz_sha256": npz_sha,
+            }
+        ],
+    }
+    receipt_path = tmp_path / "stage_a_extraction_receipt.json"
+    receipt_path.write_text(json.dumps(base_receipt), encoding="utf-8")
+    loaded = audit_mod.load_sealed_stage_a_receipt(tmp_path)
+    assert loaded["stage_a_sealed"] is True
+
+    for bad_patch in (
+        {"stage_a_sealed": False},
+        {"official_test_opens": 1},
+        {"truth_opens": 1},
+    ):
+        bad = dict(base_receipt, **bad_patch)
+        receipt_path.write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(RuntimeError):
+            audit_mod.load_sealed_stage_a_receipt(tmp_path)
+
+    bad_sha = json.loads(json.dumps(base_receipt))
+    bad_sha["extractions"][0]["logits_npz_sha256"] = "0" * 64
+    receipt_path.write_text(json.dumps(bad_sha), encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        audit_mod.load_sealed_stage_a_receipt(tmp_path)

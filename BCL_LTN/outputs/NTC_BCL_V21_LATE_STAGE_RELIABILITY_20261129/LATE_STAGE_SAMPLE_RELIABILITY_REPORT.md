@@ -212,3 +212,152 @@
 | 160 | 0.00e+00 | +0 / -0 | +0 / -0 | +0 / -0 |
 | 180 | 1.35e-01 | +23 / -17 | +5 / -7 | +1 / -2 |
 | 200 | 9.65e-02 | +9 / -11 | +6 / -20 | +3 / -0 |
+
+## Clean vs Noisy Pre-Audit (Ep160 Teacher_only, Enrichment & Signal AUROC)
+
+### cifar100n_real:G3@160 (base Noisy=35.97%)
+- `Few -> Medium` Noisy (`n=51`): Ep160 N=34, S=5, T=4, B=8 | Ep180: N=32, S=2, T=0, B=17
+
+| Subset | Total | Neither | Student_only | Teacher_only | Both | TO pt/mt | TO ps/ms | TO ent_s/ent_t | TO->Both@180 | TO alt_cls_stable% |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: |
+| Clean | 6945 | 1197 (17.2%) | 253 (3.6%) | 1188 (17.1%) | 4307 (62.0%) | 0.704/+2.20 | 0.141/-1.57 | 1.78/1.04 | 81.6% (969) | 27.9% |
+| Noisy | 3902 | 2771 (71.0%) | 187 (4.8%) | 371 (9.5%) | 573 (14.7%) | 0.566/+1.39 | 0.121/-1.78 | 1.84/1.49 | 75.7% (281) | 24.5% |
+
+| Online Signal Gate | Selected | Noisy | Clean | Noisy% | Enrichment | Noisy Recall | Few->Med | Ep180 New Mem |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `all_Teacher_only` | 1559 | 371 | 1188 | 23.80% | 0.66x | 9.51% | 4 | 310 |
+| `Teacher_only & pt >= 0.7` | 777 | 118 | 659 | 15.19% | 0.42x | 3.02% | 1 | 111 |
+| `Teacher_only & pt < 0.5` | 419 | 154 | 265 | 36.75% | 1.02x | 3.95% | 3 | 116 |
+| `Teacher_only & max_ps>=0.6 & ms<-2` | 236 | 61 | 175 | 25.85% | 0.72x | 1.56% | 0 | 52 |
+| `Teacher_only & stable_alt(100->160)` | 423 | 91 | 332 | 21.51% | 0.60x | 2.33% | 1 | 76 |
+| `Teacher_only & pt>=0.5 & stable_alt` | 352 | 67 | 285 | 19.03% | 0.53x | 1.72% | 1 | 59 |
+| `Student_only` | 440 | 187 | 253 | 42.50% | 1.18x | 4.79% | 5 | 0 |
+| `Both` | 4880 | 573 | 4307 | 11.74% | 0.33x | 14.68% | 8 | 0 |
+| `Neither (all)` | 3968 | 2771 | 1197 | 69.83% | 1.94x | 71.01% | 34 | 235 |
+| `Neither & ps < 0.1` | 3492 | 2533 | 959 | 72.54% | 2.02x | 64.92% | 30 | 155 |
+| `Neither & max_pt >= 0.7` | 1422 | 1089 | 333 | 76.58% | 2.13x | 27.91% | 9 | 39 |
+| `EM_Bayes_clean_posterior < 0.5` | 2539 | 2056 | 483 | 80.98% | 2.25x | 52.69% | 22 | 49 |
+| `EM_Bayes_clean_posterior < 0.2` | 1889 | 1593 | 296 | 84.33% | 2.34x | 40.83% | 12 | 18 |
+
+| Continuous Score (AUROC: Noisy=1 vs Clean=0) | Scope | AUROC |
+| --- | --- | ---: |
+| `1_minus_p_obs_T` | All TRAIN | 0.8600 |
+| `1_minus_p_obs_S` | All TRAIN | 0.8264 |
+| `non_obs_max_p_T_minus_p_obs_T` | All TRAIN | 0.8413 |
+| `entropy_T` | All TRAIN | 0.7077 |
+| `p_obs_T_minus_p_obs_S` | All TRAIN | 0.3748 |
+| `1_minus_em_bayes_clean_posterior_T` | All TRAIN | 0.8735 |
+| `em_fc_loss_T` | All TRAIN | 0.8912 |
+| `1_minus_p_obs_T_inside_Teacher_only` | Inside Teacher_only | 0.6658 |
+| `entropy_T_inside_Teacher_only` | Inside Teacher_only | 0.6614 |
+| `1_minus_r_bayes_clean_inside_Teacher_only` | Inside Teacher_only | 0.7237 |
+
+### cifar100n_real:G3-E@160 (base Noisy=35.97%)
+- `Few -> Medium` Noisy (`n=51`): Ep160 N=34, S=5, T=3, B=9 | Ep180: N=29, S=4, T=4, B=14
+
+| Subset | Total | Neither | Student_only | Teacher_only | Both | TO pt/mt | TO ps/ms | TO ent_s/ent_t | TO->Both@180 | TO alt_cls_stable% |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: |
+| Clean | 6945 | 1285 (18.5%) | 234 (3.4%) | 1096 (15.8%) | 4330 (62.3%) | 0.668/+2.05 | 0.133/-1.70 | 1.77/1.18 | 83.3% (913) | 26.5% |
+| Noisy | 3902 | 2814 (72.1%) | 198 (5.1%) | 328 (8.4%) | 562 (14.4%) | 0.516/+1.18 | 0.131/-1.71 | 1.82/1.65 | 75.3% (247) | 19.8% |
+
+| Online Signal Gate | Selected | Noisy | Clean | Noisy% | Enrichment | Noisy Recall | Few->Med | Ep180 New Mem |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `all_Teacher_only` | 1424 | 328 | 1096 | 23.03% | 0.64x | 8.41% | 3 | 268 |
+| `Teacher_only & pt >= 0.7` | 629 | 85 | 544 | 13.51% | 0.38x | 2.18% | 0 | 78 |
+| `Teacher_only & pt < 0.5` | 480 | 171 | 309 | 35.62% | 0.99x | 4.38% | 3 | 125 |
+| `Teacher_only & max_ps>=0.6 & ms<-2` | 208 | 50 | 158 | 24.04% | 0.67x | 1.28% | 0 | 44 |
+| `Teacher_only & stable_alt(100->160)` | 355 | 65 | 290 | 18.31% | 0.51x | 1.67% | 0 | 53 |
+| `Teacher_only & pt>=0.5 & stable_alt` | 274 | 43 | 231 | 15.69% | 0.44x | 1.10% | 0 | 39 |
+| `Student_only` | 432 | 198 | 234 | 45.83% | 1.27x | 5.07% | 5 | 0 |
+| `Both` | 4892 | 562 | 4330 | 11.49% | 0.32x | 14.40% | 9 | 0 |
+| `Neither (all)` | 4099 | 2814 | 1285 | 68.65% | 1.91x | 72.12% | 34 | 301 |
+| `Neither & ps < 0.1` | 3561 | 2534 | 1027 | 71.16% | 1.98x | 64.94% | 32 | 206 |
+| `Neither & max_pt >= 0.7` | 1337 | 1013 | 324 | 75.77% | 2.11x | 25.96% | 8 | 49 |
+| `EM_Bayes_clean_posterior < 0.5` | 2500 | 2036 | 464 | 81.44% | 2.26x | 52.18% | 22 | 67 |
+| `EM_Bayes_clean_posterior < 0.2` | 1814 | 1549 | 265 | 85.39% | 2.37x | 39.70% | 15 | 19 |
+
+| Continuous Score (AUROC: Noisy=1 vs Clean=0) | Scope | AUROC |
+| --- | --- | ---: |
+| `1_minus_p_obs_T` | All TRAIN | 0.8628 |
+| `1_minus_p_obs_S` | All TRAIN | 0.8159 |
+| `non_obs_max_p_T_minus_p_obs_T` | All TRAIN | 0.8412 |
+| `entropy_T` | All TRAIN | 0.7146 |
+| `p_obs_T_minus_p_obs_S` | All TRAIN | 0.3674 |
+| `1_minus_em_bayes_clean_posterior_T` | All TRAIN | 0.8801 |
+| `em_fc_loss_T` | All TRAIN | 0.8933 |
+| `1_minus_p_obs_T_inside_Teacher_only` | Inside Teacher_only | 0.6770 |
+| `entropy_T_inside_Teacher_only` | Inside Teacher_only | 0.6602 |
+| `1_minus_r_bayes_clean_inside_Teacher_only` | Inside Teacher_only | 0.7497 |
+
+### cifar100n_real:G4@160 (base Noisy=35.97%)
+- `Few -> Medium` Noisy (`n=51`): Ep160 N=34, S=5, T=3, B=9 | Ep180: N=28, S=6, T=4, B=13
+
+| Subset | Total | Neither | Student_only | Teacher_only | Both | TO pt/mt | TO ps/ms | TO ent_s/ent_t | TO->Both@180 | TO alt_cls_stable% |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: |
+| Clean | 6945 | 1285 (18.5%) | 234 (3.4%) | 1096 (15.8%) | 4330 (62.3%) | 0.668/+2.05 | 0.133/-1.70 | 1.77/1.18 | 83.9% (919) | 26.5% |
+| Noisy | 3902 | 2814 (72.1%) | 198 (5.1%) | 328 (8.4%) | 562 (14.4%) | 0.516/+1.18 | 0.131/-1.71 | 1.82/1.65 | 76.8% (252) | 19.8% |
+
+| Online Signal Gate | Selected | Noisy | Clean | Noisy% | Enrichment | Noisy Recall | Few->Med | Ep180 New Mem |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `all_Teacher_only` | 1424 | 328 | 1096 | 23.03% | 0.64x | 8.41% | 3 | 272 |
+| `Teacher_only & pt >= 0.7` | 629 | 85 | 544 | 13.51% | 0.38x | 2.18% | 0 | 78 |
+| `Teacher_only & pt < 0.5` | 480 | 171 | 309 | 35.62% | 0.99x | 4.38% | 3 | 128 |
+| `Teacher_only & max_ps>=0.6 & ms<-2` | 208 | 50 | 158 | 24.04% | 0.67x | 1.28% | 0 | 44 |
+| `Teacher_only & stable_alt(100->160)` | 355 | 65 | 290 | 18.31% | 0.51x | 1.67% | 0 | 54 |
+| `Teacher_only & pt>=0.5 & stable_alt` | 274 | 43 | 231 | 15.69% | 0.44x | 1.10% | 0 | 39 |
+| `Student_only` | 432 | 198 | 234 | 45.83% | 1.27x | 5.07% | 5 | 0 |
+| `Both` | 4892 | 562 | 4330 | 11.49% | 0.32x | 14.40% | 9 | 0 |
+| `Neither (all)` | 4099 | 2814 | 1285 | 68.65% | 1.91x | 72.12% | 34 | 300 |
+| `Neither & ps < 0.1` | 3561 | 2534 | 1027 | 71.16% | 1.98x | 64.94% | 32 | 206 |
+| `Neither & max_pt >= 0.7` | 1337 | 1013 | 324 | 75.77% | 2.11x | 25.96% | 8 | 49 |
+| `EM_Bayes_clean_posterior < 0.5` | 2500 | 2036 | 464 | 81.44% | 2.26x | 52.18% | 22 | 64 |
+| `EM_Bayes_clean_posterior < 0.2` | 1814 | 1549 | 265 | 85.39% | 2.37x | 39.70% | 15 | 19 |
+
+| Continuous Score (AUROC: Noisy=1 vs Clean=0) | Scope | AUROC |
+| --- | --- | ---: |
+| `1_minus_p_obs_T` | All TRAIN | 0.8628 |
+| `1_minus_p_obs_S` | All TRAIN | 0.8159 |
+| `non_obs_max_p_T_minus_p_obs_T` | All TRAIN | 0.8412 |
+| `entropy_T` | All TRAIN | 0.7146 |
+| `p_obs_T_minus_p_obs_S` | All TRAIN | 0.3674 |
+| `1_minus_em_bayes_clean_posterior_T` | All TRAIN | 0.8801 |
+| `em_fc_loss_T` | All TRAIN | 0.8933 |
+| `1_minus_p_obs_T_inside_Teacher_only` | Inside Teacher_only | 0.6770 |
+| `entropy_T_inside_Teacher_only` | Inside Teacher_only | 0.6602 |
+| `1_minus_r_bayes_clean_inside_Teacher_only` | Inside Teacher_only | 0.7497 |
+
+### sym04:G3-E@160 (base Noisy=40.37%)
+- `Few -> Medium` Noisy (`n=42`): Ep160 N=39, S=0, T=1, B=2 | Ep180: N=37, S=1, T=0, B=4
+
+| Subset | Total | Neither | Student_only | Teacher_only | Both | TO pt/mt | TO ps/ms | TO ent_s/ent_t | TO->Both@180 | TO alt_cls_stable% |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: |
+| Clean | 6468 | 1636 (25.3%) | 321 (5.0%) | 1096 (16.9%) | 3415 (52.8%) | 0.664/+2.08 | 0.127/-1.77 | 1.83/1.24 | 87.0% (954) | - |
+| Noisy | 4379 | 4152 (94.8%) | 58 (1.3%) | 83 (1.9%) | 86 (2.0%) | 0.439/+1.07 | 0.107/-1.84 | 2.05/2.05 | 67.5% (56) | - |
+
+| Online Signal Gate | Selected | Noisy | Clean | Noisy% | Enrichment | Noisy Recall | Few->Med | Ep180 New Mem |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `all_Teacher_only` | 1179 | 83 | 1096 | 7.04% | 0.17x | 1.90% | 1 | 58 |
+| `Teacher_only & pt >= 0.7` | 548 | 12 | 536 | 2.19% | 0.05x | 0.27% | 0 | 12 |
+| `Teacher_only & pt < 0.5` | 380 | 57 | 323 | 15.00% | 0.37x | 1.30% | 0 | 35 |
+| `Teacher_only & max_ps>=0.6 & ms<-2` | 170 | 12 | 158 | 7.06% | 0.17x | 0.27% | 1 | 9 |
+| `Student_only` | 379 | 58 | 321 | 15.30% | 0.38x | 1.32% | 0 | 0 |
+| `Both` | 3501 | 86 | 3415 | 2.46% | 0.06x | 1.96% | 2 | 0 |
+| `Neither (all)` | 5788 | 4152 | 1636 | 71.73% | 1.78x | 94.82% | 39 | 86 |
+| `Neither & ps < 0.1` | 5482 | 4085 | 1397 | 74.52% | 1.85x | 93.29% | 38 | 69 |
+| `Neither & max_pt >= 0.7` | 2447 | 2070 | 377 | 84.59% | 2.10x | 47.27% | 8 | 8 |
+| `EM_Bayes_clean_posterior < 0.5` | 4606 | 3846 | 760 | 83.50% | 2.07x | 87.83% | 34 | 14 |
+| `EM_Bayes_clean_posterior < 0.2` | 4059 | 3573 | 486 | 88.03% | 2.18x | 81.59% | 29 | 3 |
+
+| Continuous Score (AUROC: Noisy=1 vs Clean=0) | Scope | AUROC |
+| --- | --- | ---: |
+| `1_minus_p_obs_T` | All TRAIN | 0.9516 |
+| `1_minus_p_obs_S` | All TRAIN | 0.9347 |
+| `non_obs_max_p_T_minus_p_obs_T` | All TRAIN | 0.9053 |
+| `entropy_T` | All TRAIN | 0.5646 |
+| `p_obs_T_minus_p_obs_S` | All TRAIN | 0.3476 |
+| `1_minus_em_bayes_clean_posterior_T` | All TRAIN | 0.9515 |
+| `em_fc_loss_T` | All TRAIN | 0.9560 |
+| `1_minus_p_obs_T_inside_Teacher_only` | Inside Teacher_only | 0.7538 |
+| `entropy_T_inside_Teacher_only` | Inside Teacher_only | 0.7596 |
+| `1_minus_r_bayes_clean_inside_Teacher_only` | Inside Teacher_only | 0.7714 |
+

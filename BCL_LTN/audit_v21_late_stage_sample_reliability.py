@@ -32,7 +32,10 @@ from BCL_LTN.audit_epoch160_margin_reliability import (
     EvalOnlyTrainDataset,
     load_cifar100_train_pixels_only,
 )
-from BCL_LTN.audit_v2_exact_estimator_alignment import spearman_rank_correlation
+from BCL_LTN.audit_v2_exact_estimator_alignment import (
+    average_ranks,
+    spearman_rank_correlation,
+)
 from BCL_LTN.extract_v2_train_logits import EXPECTED_INDICES_SHA256, EXPECTED_TRAIN_SHA256
 from BCL_LTN.make_noisy_lt import group_class_ids
 from BCL_LTN.train_noisy_bcl import OfficialTestAudit, json_dump, safe_torch_load
@@ -555,6 +558,270 @@ def _write_csv(path: Path, rows: List[Dict[str, object]]) -> None:
             w.writerow({k: ("" if v is None else v) for k, v in r.items()})
 
 
+def load_sealed_stage_a_receipt(out_root: Path) -> Dict[str, object]:
+    """Load and integrity-check an already-sealed Stage A logits receipt."""
+    receipt_path = out_root / "stage_a_extraction_receipt.json"
+    receipt = read_json(receipt_path)
+    if not receipt.get("stage_a_sealed"):
+        raise RuntimeError(f"Stage A receipt is not sealed: {receipt_path}")
+    if (
+        int(receipt.get("truth_opens", -1)) != 0
+        or int(receipt.get("truth_denied", -1)) != 0
+        or int(receipt.get("official_test_opens", -1)) != 0
+        or int(receipt.get("official_test_denied", -1)) != 0
+    ):
+        raise RuntimeError(f"Stage A receipt has non-zero leak audit counts: {receipt_path}")
+    for rec in receipt["extractions"]:
+        checked_file(Path(rec["logits_npz_path"]), str(rec["logits_npz_sha256"]))
+    return receipt
+
+
+def binary_auroc(scores: np.ndarray, pos_mask: np.ndarray) -> float:
+    """Tie-aware AUROC P(score_pos > score_neg) + 0.5*P(tie)."""
+    y = np.asarray(pos_mask, dtype=bool)
+    s = np.asarray(scores, dtype=np.float64)
+    n_pos = int(y.sum())
+    n_neg = int((~y).sum())
+    if n_pos == 0 or n_neg == 0:
+        return 0.5
+    ranks = average_ranks(s)
+    rank_sum_pos = float(ranks[y].sum())
+    return float((rank_sum_pos - 0.5 * n_pos * (n_pos + 1)) / float(n_pos * n_neg))
+
+
+def compute_probs_entropy_and_em_clean_posterior(
+    logits: np.ndarray,
+    observed_labels: np.ndarray,
+    prior: np.ndarray,
+    transition: np.ndarray,
+    eps: float = 1e-12,
+) -> Dict[str, np.ndarray]:
+    """Compute softmax probs, entropy, and Forward-Correction Bayes clean posterior P(y=y_tilde|x,y_tilde)."""
+    z = np.asarray(logits, dtype=np.float64)
+    y_obs = np.asarray(observed_labels, dtype=np.int64)
+    pi = np.asarray(prior, dtype=np.float64)
+    t = np.asarray(transition, dtype=np.float64)
+    z_shift = z - z.max(axis=1, keepdims=True)
+    probs = np.exp(z_shift)
+    probs /= probs.sum(axis=1, keepdims=True)
+    entropy = -(probs * np.log(np.clip(probs, eps, None))).sum(axis=1)
+
+    z_adj = z + np.log(np.clip(pi, eps, None))[None, :]
+    z_adj_shift = z_adj - z_adj.max(axis=1, keepdims=True)
+    p_clean = np.exp(z_adj_shift)
+    p_clean /= p_clean.sum(axis=1, keepdims=True)
+
+    # Numerator: P_clean(y_obs | x) * T[y_obs, y_obs]; Denominator: sum_c P_clean(c | x) * T[c, y_obs]
+    t_col = t[:, y_obs].T
+    joint = p_clean * t_col
+    denom = np.clip(joint.sum(axis=1), eps, None)
+    rows = np.arange(z.shape[0])
+    r_bayes_clean = np.clip(joint[rows, y_obs] / denom, 0.0, 1.0)
+    fc_loss = -np.log(denom)
+    return {
+        "probs": probs,
+        "entropy": entropy,
+        "max_prob": probs.max(axis=1),
+        "r_bayes_clean": r_bayes_clean,
+        "fc_loss": fc_loss,
+    }
+
+
+def compute_clean_vs_noisy_preaudit(
+    *,
+    regime: str,
+    variant: str,
+    epoch: int,
+    s_logits: np.ndarray,
+    e_logits: np.ndarray,
+    observed: np.ndarray,
+    clean: np.ndarray,
+    noisy: np.ndarray,
+    groups: Dict[str, np.ndarray],
+    em_prior: Optional[np.ndarray],
+    em_transition: Optional[np.ndarray],
+    alt_cls_s_prev: Optional[np.ndarray],
+    codes_next: Optional[np.ndarray],
+    pred_s_next: Optional[np.ndarray],
+) -> Dict[str, object]:
+    """Audit Clean vs Noisy Teacher_only enrichment, signal AUROC, and Few->Medium coverage."""
+    ps, ms, pred_s = compute_target_probs_and_margin(s_logits, observed)
+    pt, mt, pred_t = compute_target_probs_and_margin(e_logits, observed)
+    codes = classify_resonance_buckets(pred_s == observed, pred_t == observed)
+
+    zs = np.asarray(s_logits, dtype=np.float64)
+    zs_p = np.exp(zs - zs.max(axis=1, keepdims=True))
+    zs_p /= zs_p.sum(axis=1, keepdims=True)
+    ent_s = -(zs_p * np.log(np.clip(zs_p, 1e-12, None))).sum(axis=1)
+    max_ps = zs_p.max(axis=1)
+    rows_idx = np.arange(len(observed))
+    zs_alt = zs_p.copy()
+    zs_alt[rows_idx, observed] = -1.0
+    alt_cls_s = zs_alt.argmax(axis=1)
+
+    zt = np.asarray(e_logits, dtype=np.float64)
+    zt_p = np.exp(zt - zt.max(axis=1, keepdims=True))
+    zt_p /= zt_p.sum(axis=1, keepdims=True)
+    ent_t = -(zt_p * np.log(np.clip(zt_p, 1e-12, None))).sum(axis=1)
+    max_pt = zt_p.max(axis=1)
+    zt_alt = zt_p.copy()
+    zt_alt[rows_idx, observed] = -1.0
+    max_alt_pt = zt_alt.max(axis=1)
+
+    r_bayes_clean = None
+    fc_loss_t = None
+    if em_prior is not None and em_transition is not None:
+        em_stats = compute_probs_entropy_and_em_clean_posterior(
+            e_logits, observed, em_prior, em_transition
+        )
+        r_bayes_clean = em_stats["r_bayes_clean"]
+        fc_loss_t = em_stats["fc_loss"]
+
+    clean_mask = ~noisy
+    total_n = len(observed)
+    base_noisy_pct = float(100.0 * noisy.sum() / max(1, total_n))
+
+    # 1. Clean vs Noisy bucket & Teacher_only summary
+    bucket_rows: List[Dict[str, object]] = []
+    for subset_name, mask in (("Clean", clean_mask), ("Noisy", noisy)):
+        n_sub = int(mask.sum())
+        to_mask = mask & (codes == 2)
+        n_to = int(to_mask.sum())
+        row: Dict[str, object] = {
+            "regime": regime,
+            "variant": variant,
+            "epoch": epoch,
+            "subset": subset_name,
+            "subset_count": n_sub,
+        }
+        for code, bname in enumerate(RESONANCE_BUCKETS):
+            cnt = int((mask & (codes == code)).sum())
+            row[f"{bname}_count"] = cnt
+            row[f"{bname}_pct"] = float(100.0 * cnt / max(1, n_sub))
+        if n_to > 0:
+            row["to_pt_mean"] = float(pt[to_mask].mean())
+            row["to_mt_mean"] = float(mt[to_mask].mean())
+            row["to_ps_mean"] = float(ps[to_mask].mean())
+            row["to_ms_mean"] = float(ms[to_mask].mean())
+            row["to_ent_s_mean"] = float(ent_s[to_mask].mean())
+            row["to_ent_t_mean"] = float(ent_t[to_mask].mean())
+            if codes_next is not None:
+                n_both_next = int((to_mask & (codes_next == 3)).sum())
+                n_neith_next = int((to_mask & (codes_next == 0)).sum())
+                row["to_next_both_count"] = n_both_next
+                row["to_next_both_pct"] = float(100.0 * n_both_next / n_to)
+                row["to_next_neither_pct"] = float(100.0 * n_neith_next / n_to)
+            if alt_cls_s_prev is not None:
+                same_cnt = int((to_mask & (alt_cls_s == alt_cls_s_prev)).sum())
+                row["to_alt_cls_stable_pct"] = float(100.0 * same_cnt / n_to)
+        bucket_rows.append(row)
+
+    # 2. Few -> Medium risk coverage across buckets
+    class_to_group = {}
+    for gname in ("Many", "Medium", "Few"):
+        for cid in groups[gname]:
+            class_to_group[int(cid)] = gname
+    obs_grp = np.asarray([class_to_group[int(y)] for y in observed])
+    cln_grp = np.asarray([class_to_group[int(y)] for y in clean])
+    fm_mask = noisy & (cln_grp == "Few") & (obs_grp == "Medium")
+    fm_coverage = {
+        "few_to_medium_noisy_count": int(fm_mask.sum()),
+        "epoch_buckets": {bname: int((fm_mask & (codes == code)).sum()) for code, bname in enumerate(RESONANCE_BUCKETS)},
+        "next_epoch_buckets": (
+            {bname: int((fm_mask & (codes_next == code)).sum()) for code, bname in enumerate(RESONANCE_BUCKETS)}
+            if codes_next is not None
+            else None
+        ),
+    }
+
+    # 3. Signal enrichment table
+    mem_next_new = (
+        (noisy & (pred_s != observed) & (pred_s_next == observed))
+        if pred_s_next is not None
+        else np.zeros_like(noisy, dtype=bool)
+    )
+    mem_next_all = (
+        (noisy & (pred_s_next == observed))
+        if pred_s_next is not None
+        else np.zeros_like(noisy, dtype=bool)
+    )
+    gates: List[Tuple[str, np.ndarray]] = [
+        ("all_Teacher_only", codes == 2),
+        ("Teacher_only & pt >= 0.7", (codes == 2) & (pt >= 0.7)),
+        ("Teacher_only & pt < 0.5", (codes == 2) & (pt < 0.5)),
+        ("Teacher_only & max_ps>=0.6 & ms<-2", (codes == 2) & (max_ps >= 0.6) & (ms < -2.0)),
+    ]
+    if alt_cls_s_prev is not None:
+        gates.append(("Teacher_only & stable_alt(100->160)", (codes == 2) & (alt_cls_s == alt_cls_s_prev)))
+        gates.append(("Teacher_only & pt>=0.5 & stable_alt", (codes == 2) & (pt >= 0.5) & (alt_cls_s == alt_cls_s_prev)))
+    gates.extend([
+        ("Student_only", codes == 1),
+        ("Both", codes == 3),
+        ("Neither (all)", codes == 0),
+        ("Neither & ps < 0.1", (codes == 0) & (ps < 0.1)),
+        ("Neither & max_pt >= 0.7", (codes == 0) & (max_pt >= 0.7)),
+    ])
+    if r_bayes_clean is not None:
+        gates.append(("EM_Bayes_clean_posterior < 0.5", r_bayes_clean < 0.5))
+        gates.append(("EM_Bayes_clean_posterior < 0.2", r_bayes_clean < 0.2))
+
+    enrichment_rows: List[Dict[str, object]] = []
+    for label, gmask in gates:
+        n_sel = int(gmask.sum())
+        n_noisy = int((gmask & noisy).sum())
+        n_clean = int((gmask & clean_mask).sum())
+        noisy_share = float(100.0 * n_noisy / max(1, n_sel))
+        enrichment_rows.append({
+            "regime": regime,
+            "variant": variant,
+            "epoch": epoch,
+            "signal_gate": label,
+            "total_selected": n_sel,
+            "noisy_selected": n_noisy,
+            "clean_selected": n_clean,
+            "noisy_precision_pct": noisy_share,
+            "enrichment_vs_base": float(noisy_share / max(base_noisy_pct, 1e-12)),
+            "noisy_recall_pct": float(100.0 * n_noisy / max(1, int(noisy.sum()))),
+            "few_to_med_covered": int((gmask & fm_mask).sum()),
+            "next_ep_all_noisy_mem_captured": int((gmask & mem_next_all).sum()) if pred_s_next is not None else None,
+            "next_ep_new_noisy_mem_captured": int((gmask & mem_next_new).sum()) if pred_s_next is not None else None,
+        })
+
+    # 4. Continuous Clean-vs-Noisy AUROC scores
+    auroc_scores: Dict[str, float] = {
+        "1_minus_p_obs_T": binary_auroc(1.0 - pt, noisy),
+        "1_minus_p_obs_S": binary_auroc(1.0 - ps, noisy),
+        "non_obs_max_p_T_minus_p_obs_T": binary_auroc(max_alt_pt - pt, noisy),
+        "entropy_T": binary_auroc(ent_t, noisy),
+        "p_obs_T_minus_p_obs_S": binary_auroc(pt - ps, noisy),
+    }
+    if r_bayes_clean is not None and fc_loss_t is not None:
+        auroc_scores["1_minus_em_bayes_clean_posterior_T"] = binary_auroc(1.0 - r_bayes_clean, noisy)
+        auroc_scores["em_fc_loss_T"] = binary_auroc(fc_loss_t, noisy)
+
+    to_all_mask = (codes == 2)
+    auroc_inside_teacher_only: Dict[str, float] = {}
+    if int((to_all_mask & noisy).sum()) > 0 and int((to_all_mask & clean_mask).sum()) > 0:
+        to_noisy = noisy[to_all_mask]
+        auroc_inside_teacher_only = {
+            "1_minus_p_obs_T_inside_Teacher_only": binary_auroc((1.0 - pt)[to_all_mask], to_noisy),
+            "entropy_T_inside_Teacher_only": binary_auroc(ent_t[to_all_mask], to_noisy),
+        }
+        if r_bayes_clean is not None:
+            auroc_inside_teacher_only["1_minus_r_bayes_clean_inside_Teacher_only"] = binary_auroc(
+                (1.0 - r_bayes_clean)[to_all_mask], to_noisy
+            )
+
+    return {
+        "base_noisy_pct": base_noisy_pct,
+        "clean_vs_noisy_buckets": bucket_rows,
+        "few_to_medium_coverage": fm_coverage,
+        "enrichment_rows": enrichment_rows,
+        "auroc_clean_vs_noisy_overall": auroc_scores,
+        "auroc_clean_vs_noisy_inside_teacher_only": auroc_inside_teacher_only,
+    }
+
+
 def run_stage_b_analysis(
     *,
     stage_a_receipt: Dict[str, object],
@@ -610,10 +877,18 @@ def run_stage_b_analysis(
         ms = (pred_s == observed)
         mt = (pred_t == observed)
         codes = classify_resonance_buckets(ms, mt)
+        s_alt_logits = np.asarray(s_logits, dtype=np.float64).copy()
+        s_alt_logits[np.arange(len(observed)), observed] = -np.inf
+        alt_cls_s = s_alt_logits.argmax(axis=1)
         sample_cache[(regime, variant, epoch)] = {
             "p_obs_s": p_obs_s, "m_obs_s": m_obs_s, "pred_s": pred_s, "mem_s": noisy & ms,
             "p_obs_t": p_obs_t, "m_obs_t": m_obs_t, "pred_t": pred_t, "mem_t": noisy & mt,
             "codes": codes,
+            "alt_cls_s": alt_cls_s,
+            "s_logits": s_logits,
+            "e_logits": e_logits,
+            "observed": observed,
+            "run_dir": Path(rec["checkpoint_path"]).parents[1],
         }
 
         # Diagnostic A rows
@@ -728,9 +1003,54 @@ def run_stage_b_analysis(
             "few_noisy_student_dropped": int(((~mem_s_g4 & mem_s_3e) & np.isin(clean, tr_real["groups"]["Few"])).sum()),
         }
 
+    # Pre-audit: Clean vs Noisy Teacher_only separability, EM Bayes posterior, and online signal enrichment @ Ep160
+    diag_b_clean_vs_noisy_rows: List[Dict[str, object]] = []
+    diag_b_enrichment_rows: List[Dict[str, object]] = []
+    preaudit_tree: Dict[str, object] = {}
+    for regime, variant in (
+        ("cifar100n_real", "G3"),
+        ("cifar100n_real", "G3-E"),
+        ("cifar100n_real", "G4"),
+        ("sym04", "G3-E"),
+    ):
+        if (regime, variant, 160) not in sample_cache:
+            continue
+        cur = sample_cache[(regime, variant, 160)]
+        prev = sample_cache.get((regime, variant, 100))
+        nxt = sample_cache.get((regime, variant, 180))
+        tr = truth_cache[regime]
+        em_snap_path = cur["run_dir"] / "em_snapshots" / "epoch_160.npz"
+        em_prior = None
+        em_transition = None
+        if em_snap_path.exists():
+            with np.load(em_snap_path, allow_pickle=False) as em_arr:
+                em_prior = em_arr["blended_prior"].astype(np.float64)
+                em_transition = em_arr["blended_transition"].astype(np.float64)
+        preaudit = compute_clean_vs_noisy_preaudit(
+            regime=regime,
+            variant=variant,
+            epoch=160,
+            s_logits=cur["s_logits"],
+            e_logits=cur["e_logits"],
+            observed=cur["observed"],
+            clean=tr["clean_labels"],
+            noisy=tr["is_noisy"],
+            groups=tr["groups"],
+            em_prior=em_prior,
+            em_transition=em_transition,
+            alt_cls_s_prev=prev["alt_cls_s"] if prev is not None else None,
+            codes_next=nxt["codes"] if nxt is not None else None,
+            pred_s_next=nxt["pred_s"] if nxt is not None else None,
+        )
+        diag_b_clean_vs_noisy_rows.extend(preaudit["clean_vs_noisy_buckets"])
+        diag_b_enrichment_rows.extend(preaudit["enrichment_rows"])
+        preaudit_tree[f"{regime}:{variant}@160"] = preaudit
+
     _write_csv(out_root / "diagnostic_a_confidence_evolution.csv", diag_a_rows)
     _write_csv(out_root / "diagnostic_b_resonance_buckets.csv", diag_b_rows)
     _write_csv(out_root / "diagnostic_b_resonance_transitions.csv", diag_b_trans_rows)
+    _write_csv(out_root / "diagnostic_b_clean_vs_noisy_teacher_only.csv", diag_b_clean_vs_noisy_rows)
+    _write_csv(out_root / "diagnostic_b_online_signal_enrichment.csv", diag_b_enrichment_rows)
     _write_csv(out_root / "diagnostic_c_class_memorization.csv", diag_c_class_rows)
     _write_csv(out_root / "diagnostic_c_group_flow_3x3.csv", diag_c_flow_rows)
 
@@ -740,9 +1060,13 @@ def run_stage_b_analysis(
         "regimes": summary_tree,
         "resonance_transitions": transitions_tree,
         "g4_vs_g3e_cifar100n_sample_diff": g4_vs_g3e_samples,
+        "clean_vs_noisy_preaudit": preaudit_tree,
     }
-    json_dump(out_root / "late_stage_reliability_summary.json", full_summary)
-    report_text = build_markdown_report(summary_tree, transitions_tree, g4_vs_g3e_samples)
+    summary_json_path = out_root / "late_stage_reliability_summary.json"
+    if summary_json_path.exists():
+        summary_json_path.unlink()
+    json_dump(summary_json_path, full_summary)
+    report_text = build_markdown_report(summary_tree, transitions_tree, g4_vs_g3e_samples, preaudit_tree)
     (out_root / "LATE_STAGE_SAMPLE_RELIABILITY_REPORT.md").write_text(report_text, encoding="utf-8")
     return full_summary
 
@@ -751,6 +1075,7 @@ def build_markdown_report(
     summary_tree: Dict[str, object],
     transitions_tree: Dict[str, object],
     g4_vs_g3e_samples: Dict[str, object],
+    preaudit_tree: Optional[Dict[str, object]] = None,
 ) -> str:
     lines = [
         "# Late-Stage Sample Reliability Diagnostics (Offline Checkpoint Audit)",
@@ -846,6 +1171,76 @@ def build_markdown_report(
             f"+{d['noisy_ema_mem_gain_in_g4']} / -{d['noisy_ema_mem_drop_in_g4']} | "
             f"+{d['few_noisy_student_gained']} / -{d['few_noisy_student_dropped']} |"
         )
+
+    if preaudit_tree:
+        lines.extend([
+            "",
+            "## Clean vs Noisy Pre-Audit (Ep160 Teacher_only, Enrichment & Signal AUROC)",
+            "",
+        ])
+        for key, pa in preaudit_tree.items():
+            fm = pa["few_to_medium_coverage"]
+            fm_ep = fm["epoch_buckets"]
+            fm_nxt = fm["next_epoch_buckets"]
+            fm_nxt_str = (
+                f" | Ep180: N={fm_nxt['Neither']}, S={fm_nxt['Student_only']}, "
+                f"T={fm_nxt['Teacher_only']}, B={fm_nxt['Both']}"
+                if fm_nxt is not None
+                else ""
+            )
+            lines.extend([
+                f"### {key} (base Noisy={pa['base_noisy_pct']:.2f}%)",
+                f"- `Few -> Medium` Noisy (`n={fm['few_to_medium_noisy_count']}`): Ep160 "
+                f"N={fm_ep['Neither']}, S={fm_ep['Student_only']}, T={fm_ep['Teacher_only']}, B={fm_ep['Both']}{fm_nxt_str}",
+                "",
+                "| Subset | Total | Neither | Student_only | Teacher_only | Both | TO pt/mt | TO ps/ms | TO ent_s/ent_t | TO->Both@180 | TO alt_cls_stable% |",
+                "| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: |",
+            ])
+            for br in pa["clean_vs_noisy_buckets"]:
+                to_ptmt = f"{br['to_pt_mean']:.3f}/{br['to_mt_mean']:+.2f}" if "to_pt_mean" in br else "-"
+                to_psms = f"{br['to_ps_mean']:.3f}/{br['to_ms_mean']:+.2f}" if "to_ps_mean" in br else "-"
+                to_ent = f"{br['to_ent_s_mean']:.2f}/{br['to_ent_t_mean']:.2f}" if "to_ent_s_mean" in br else "-"
+                to_next = (
+                    f"{br['to_next_both_pct']:.1f}% ({br['to_next_both_count']})"
+                    if "to_next_both_pct" in br
+                    else "-"
+                )
+                to_stab = f"{br['to_alt_cls_stable_pct']:.1f}%" if "to_alt_cls_stable_pct" in br else "-"
+                lines.append(
+                    f"| {br['subset']} | {br['subset_count']} | "
+                    f"{br['Neither_count']} ({br['Neither_pct']:.1f}%) | "
+                    f"{br['Student_only_count']} ({br['Student_only_pct']:.1f}%) | "
+                    f"{br['Teacher_only_count']} ({br['Teacher_only_pct']:.1f}%) | "
+                    f"{br['Both_count']} ({br['Both_pct']:.1f}%) | "
+                    f"{to_ptmt} | {to_psms} | {to_ent} | {to_next} | {to_stab} |"
+                )
+            lines.extend([
+                "",
+                "| Online Signal Gate | Selected | Noisy | Clean | Noisy% | Enrichment | Noisy Recall | Few->Med | Ep180 New Mem |",
+                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ])
+            for er in pa["enrichment_rows"]:
+                new_mem = (
+                    str(er["next_ep_new_noisy_mem_captured"])
+                    if er["next_ep_new_noisy_mem_captured"] is not None
+                    else "-"
+                )
+                lines.append(
+                    f"| `{er['signal_gate']}` | {er['total_selected']} | {er['noisy_selected']} | {er['clean_selected']} | "
+                    f"{er['noisy_precision_pct']:.2f}% | {er['enrichment_vs_base']:.2f}x | {er['noisy_recall_pct']:.2f}% | "
+                    f"{er['few_to_med_covered']} | {new_mem} |"
+                )
+            lines.extend([
+                "",
+                "| Continuous Score (AUROC: Noisy=1 vs Clean=0) | Scope | AUROC |",
+                "| --- | --- | ---: |",
+            ])
+            for sname, aval in pa["auroc_clean_vs_noisy_overall"].items():
+                lines.append(f"| `{sname}` | All TRAIN | {aval:.4f} |")
+            for sname, aval in pa["auroc_clean_vs_noisy_inside_teacher_only"].items():
+                lines.append(f"| `{sname}` | Inside Teacher_only | {aval:.4f} |")
+            lines.append("")
+
     return "\n".join(lines) + "\n"
 
 
@@ -856,6 +1251,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--stage1-data-root", type=Path, default=DEFAULT_STAGE1_DATA_ROOT)
     parser.add_argument("--indices-file", type=Path, default=DEFAULT_INDICES)
     parser.add_argument("--device", type=str, default="cuda:0")
+    parser.add_argument(
+        "--reuse-sealed-stage-a",
+        action="store_true",
+        help="Reuse existing sealed Stage A logits receipt under --output and run Stage B only.",
+    )
     return parser.parse_args(argv)
 
 
@@ -869,16 +1269,19 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         g.install()
     test_gate = OfficialTestAudit(args.data_root)
 
-    receipt = stage_a_extract_all(
-        targets=DEFAULT_TARGETS,
-        out_root=args.output,
-        data_root=args.data_root,
-        stage1_data_root=args.stage1_data_root,
-        indices_file=args.indices_file,
-        device=torch.device(args.device),
-        truth_gates=truth_gates,
-        test_gate=test_gate,
-    )
+    if args.reuse_sealed_stage_a:
+        receipt = load_sealed_stage_a_receipt(args.output)
+    else:
+        receipt = stage_a_extract_all(
+            targets=DEFAULT_TARGETS,
+            out_root=args.output,
+            data_root=args.data_root,
+            stage1_data_root=args.stage1_data_root,
+            indices_file=args.indices_file,
+            device=torch.device(args.device),
+            truth_gates=truth_gates,
+            test_gate=test_gate,
+        )
     run_stage_b_analysis(
         stage_a_receipt=receipt,
         out_root=args.output,
