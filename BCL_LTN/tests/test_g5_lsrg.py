@@ -343,3 +343,125 @@ def test_g5_ablation_parity_checker_and_markdown_builder(tmp_path):
     })
     assert "Strict Pre-Gate Causal Parity Check" in md
     assert "2x2 Factorial Main Effects" in md
+
+
+def test_class_conditional_calibration_lifts_underconfident_few_without_reordering_within_group():
+    from BCL_LTN.ntc_bcl_v21_lsrg import calibrate_class_conditional_reliability
+
+    # Expected clean counts are 120 / 40 / 30 / 10 -> Many / Medium / Medium / Few.
+    pi = torch.tensor([0.60, 0.20, 0.15, 0.05], dtype=torch.float64)
+    r = torch.tensor([0.90, 0.80, 0.70, 0.60, 0.50, 0.40], dtype=torch.float64)
+    p_clean = torch.tensor(
+        [
+            [0.95, 0.02, 0.02, 0.01],
+            [0.90, 0.05, 0.03, 0.02],
+            [0.05, 0.90, 0.03, 0.02],
+            [0.05, 0.80, 0.10, 0.05],
+            [0.02, 0.03, 0.90, 0.05],
+            [0.02, 0.03, 0.05, 0.90],
+        ],
+        dtype=torch.float64,
+    )
+    out = calibrate_class_conditional_reliability(
+        r,
+        p_clean,
+        pi,
+        w_min=0.25,
+        anchor_threshold=0.55,
+        anchor_power=2.0,
+        shrinkage_mass=1.0,
+        max_logit_shift=0.50,
+        min_anchor_mass=0.0,
+    )
+    assert not out["r_calibrated"].requires_grad
+    assert torch.all(out["group_offsets"] >= 0.0)
+    assert torch.all(out["group_offsets"] <= 0.50 + 1e-6)
+    assert float(out["group_offsets"][2]) > 0.0
+    assert float(out["r_calibrated"][-1]) > float(r[-1])
+    assert torch.all(out["g_calibrated"] >= 0.25 - 1e-6)
+    assert torch.all(out["g_calibrated"] <= 1.0 + 1e-6)
+
+    # For samples with the same hard group membership, calibration is monotone
+    # in raw reliability (no within-group rank inversion).
+    many_rows = out["group_probabilities"][:, 0] > 0.8
+    many_raw = r[many_rows]
+    many_cal = out["r_calibrated"][many_rows]
+    order = torch.argsort(many_raw)
+    assert torch.all(many_cal[order][1:] >= many_cal[order][:-1])
+
+
+def test_class_conditional_calibration_is_identity_when_anchor_support_is_insufficient():
+    from BCL_LTN.ntc_bcl_v21_lsrg import calibrate_class_conditional_reliability
+
+    pi = torch.tensor([0.60, 0.20, 0.15, 0.05], dtype=torch.float64)
+    r = torch.full((6,), 0.30, dtype=torch.float64)
+    p_clean = torch.full((6, 4), 0.25, dtype=torch.float64)
+    out = calibrate_class_conditional_reliability(
+        r,
+        p_clean,
+        pi,
+        min_anchor_mass=10.0,
+    )
+    assert torch.equal(out["group_offsets"], torch.zeros(3))
+    assert torch.allclose(out["r_calibrated"], r.float(), atol=1e-6)
+
+
+def test_fc_cc_g5_cache_returns_calibrated_gate_but_raw_reliability():
+    source_indices = torch.tensor([10, 20, 30, 40, 50, 60, 70, 80], dtype=torch.long)
+    observed = torch.tensor([0, 0, 1, 1, 2, 2, 3, 3], dtype=torch.long)
+    cache = SampleReliabilityCache(source_indices, observed)
+    cfg = G5Config(
+        mode="fc_cc",
+        start_epoch=161,
+        w_min=0.25,
+        cc_anchor_threshold=0.55,
+        cc_shrinkage_mass=1.0,
+        cc_min_anchor_mass=0.0,
+    )
+    probs = torch.tensor(
+        [
+            [0.95, 0.02, 0.02, 0.01],
+            [0.90, 0.05, 0.03, 0.02],
+            [0.05, 0.90, 0.03, 0.02],
+            [0.05, 0.80, 0.10, 0.05],
+            [0.02, 0.03, 0.90, 0.05],
+            [0.02, 0.03, 0.80, 0.15],
+            [0.02, 0.03, 0.05, 0.90],
+            [0.02, 0.03, 0.10, 0.85],
+        ],
+        dtype=torch.float64,
+    )
+    pi = torch.tensor([0.60, 0.20, 0.15, 0.05], dtype=torch.float64)
+    transition = torch.eye(4, dtype=torch.float64)
+    meta = cache.update_from_em(
+        epoch=160,
+        teacher_probs=probs,
+        clean_prior=pi,
+        transition=transition,
+        cfg=cfg,
+    )
+    gate, raw_r = cache.lookup_batch(source_indices, observed)
+    assert gate.shape == raw_r.shape == (8,)
+    assert torch.allclose(gate, cache.weights)
+    assert torch.allclose(raw_r, cache.r_values)
+    assert cache.raw_weights is not None
+    assert cache.calibrated_r_values is not None
+    assert cache.group_probabilities is not None
+    assert cache.group_offsets is not None
+    assert "cc_group_offsets" in meta
+    assert not gate.requires_grad
+
+
+def test_g5_fc_cc_config_validation_and_cli_defaults():
+    args = train_mod.parse_args([
+        "--output", "unused",
+        "--g5-mode", "fc_cc",
+    ])
+    cfg = build_g5_config(args)
+    assert cfg.mode == "fc_cc"
+    assert cfg.use_fc_weight is True
+    assert cfg.use_bcl_gate is False
+    assert cfg.use_class_conditional_calibration is True
+    assert cfg.cc_anchor_threshold == pytest.approx(0.65)
+    with pytest.raises(ValueError, match="anchor_threshold"):
+        G5Config(mode="fc_cc", cc_anchor_threshold=1.0)
