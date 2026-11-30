@@ -1268,9 +1268,10 @@ def write_v2_report(
     )
     if g5_mode == "fc_cc":
         g5_line += (
-            f" Class-conditional calibration: anchor_threshold={g5_cfg.cc_anchor_threshold}, "
-            f"anchor_power={g5_cfg.cc_anchor_power}, shrinkage_mass={g5_cfg.cc_shrinkage_mass}, "
-            f"max_logit_shift={g5_cfg.cc_max_logit_shift}, positive-only correction."
+            f" Class-conditional calibration: anchor_threshold={getattr(args, 'g5_cc_anchor_threshold', 0.65)}, "
+            f"anchor_power={getattr(args, 'g5_cc_anchor_power', 2.0)}, "
+            f"shrinkage_mass={getattr(args, 'g5_cc_shrinkage_mass', 50.0)}, "
+            f"max_logit_shift={getattr(args, 'g5_cc_max_logit_shift', 0.35)}, positive-only correction."
         )
     module_a_line = (
         (
