@@ -1,0 +1,238 @@
+G5-FC NEXT STEP — CODEX TASK
+Class-Normalized Reliability Weighting Offline Audit
+Date: 2026-11-30
+
+Repository: LuoQiuXu/xin
+Target branch: research/ntc-bcl-v21-g5-fc-class-normalized-weight-audit-20261130
+Branch base: b441208bac55e3e7ecad35c0c7b6a3856e43525d
+Dataset/regime: cifar100n_real, Seed 42
+Baseline: completed A1-G5-FC, Ep160 EMA + Ep160 blended EM snapshot
+
+============================================================
+0. SCIENTIFIC DECISION — DO NOT RUN A1-CC
+============================================================
+
+The FC-CC counterfactual audit is a negative result for global/group logit
+translation. Do not launch any 200-epoch A1-CC run and do not tune another
+logit-shift cap or anchor threshold.
+
+Observed facts from the committed audit:
+- FC_raw Clean Few gate mean = 0.782649; Noisy Few->Medium = 0.677370.
+- CC_default changes Clean Few by only +0.007452, but changes Noisy Few->Medium
+  by +0.010241 and Noisy Medium by +0.010761.
+- Brier: 0.171737 -> 0.174527; ECE: 0.153717 -> 0.157031.
+- Overall noisy AUROC: 0.880133 -> 0.878817.
+- Few AUROC improves only slightly (0.62455 -> 0.62675), while overall
+  reliability calibration becomes worse.
+- CC offsets saturate at max_logit_shift. Low/high threshold candidates collapse
+  to the same [0, 0.50, 0.50] offsets.
+- The A1-FC causal arm already shows the target failure: TEST Few 23.37 versus
+  A0 24.43 (-1.07 pp), while Many rises +2.31 pp. Clean TRAIN Few at Ep200 is
+  67.07 versus A0 70.12 (-3.05 pp).
+
+Conclusion: the problem is not solved by increasing the posterior reliability
+probability r_i. Keep r_i as the EM posterior estimate. Test a distinct
+hypothesis: the FC-LC objective is allocating too much normalized gradient
+mass to high-support classes because its current per-batch weighted mean is
+  L_FC = sum_i g_i * loss_i / sum_i g_i.
+A class-frequency correction should operate on sample weights / effective
+class support, not by translating logit(r_i).
+
+============================================================
+1. SCOPE — OFFLINE AUDIT ONLY
+============================================================
+
+Implement a new standalone audit:
+  BCL_LTN/audit_v21_g5_fc_weight_norm.py
+
+Add focused tests:
+  BCL_LTN/tests/test_g5_fc_weight_normalization.py
+
+Write outputs under:
+  BCL_LTN/outputs/NTC_BCL_V21_G5_FC_WEIGHT_NORM_AUDIT_20261130/
+
+Do NOT:
+- modify train_ntc_bcl_v2.py, ntc_bcl_v21_lsrg.py, G5Config, or production
+  training behavior;
+- add a new G5 mode or wire this candidate into training;
+- change Forward-Correction LC, Soft-BCL, transition estimation, prior
+  estimation, data protocol, augmentation, optimizer, or seeds;
+- start or resume any training run;
+- open or evaluate official TEST;
+- use clean/noisy truth to fit class weights, select hyperparameters, or choose
+  a winning candidate.
+
+Keep the existing FC-CC code and its audit unchanged as a negative control.
+The new script must be reproducible and must not overwrite non-empty outputs.
+
+============================================================
+2. REUSE THE VERIFIED INPUT PIPELINE
+============================================================
+
+Read and follow:
+- BCL_LTN/audit_v21_g5_fc_cc.py
+- BCL_LTN/ntc_bcl_v21_lsrg.py
+- BCL_LTN/train_ntc_bcl_v2.py
+- BCL_LTN/ntc_bcl_v2_losses.py
+- BCL_LTN/tests/test_g5_lsrg.py
+
+Use exactly the same A1-FC run, Ep160 EMA checkpoint, Ep160 blended_prior,
+Ep160 blended_transition, observed TRAIN manifest, dataset indices and
+deterministic evaluation transform as audit_v21_g5_fc_cc.py.
+
+Recompute:
+  p_clean[i,c] = normalize_c(teacher_probs[i,c] * clean_prior[c])
+  r[i]         = P(observed label is clean | x_i, observed_i, T, pi)
+  g[i]         = w_min + (1 - w_min) * r[i]
+
+All candidate construction must finish before opening sealed TRAIN truth.
+Use RegimeTruthGate and the same SHA-256 verification rules as the existing
+FC-CC audit. Truth is only for post-hoc diagnostic metrics. Record:
+  candidate_construction_before_truth = true
+  official_test_opens = 0
+  truth_opens = exact observed count
+
+============================================================
+3. PRE-REGISTERED CLASS-NORMALIZED WEIGHT CANDIDATES
+============================================================
+
+Do not change r[i]. Do not use sigmoid(logit(r)+offset) for the new candidates.
+
+First calculate model-only reliability-weighted soft class support:
+  S[c] = sum_i (g[i] * p_clean[i,c])
+
+This is an effective support estimate, not a ground-truth class count.
+Use:
+  S_ref = median_c(S[c])
+  tau = 10.0
+  a_max = 2.0
+
+For alpha in {0.5, 1.0}, pre-register:
+  a[c] = clip(((S_ref + tau) / (S[c] + tau)) ** alpha, 1.0, a_max)
+  u_raw[i] = g[i] * sum_c(p_clean[i,c] * a[c])
+
+Then rescale u_raw by one global positive scalar so that:
+  sum_i(u[i]) == sum_i(g[i])
+
+This scalar does not change the per-batch normalized weighted-mean objective;
+it only makes reported total weight mass directly comparable. The production
+FC loss already computes a weighted mean with denominator sum(batch_weights).
+
+Candidate names:
+- FC_raw: u = g
+- FC_CC_default: reproduce existing CC_default exactly as a negative control
+- FC_CNW_sqrt_cap2: alpha=0.5, tau=10, cap=2, one-sided tail boost
+- FC_CNW_linear_cap2: alpha=1.0, tau=10, cap=2, one-sided tail boost
+
+The new function should be pure, deterministic, detached, and truth-blind.
+Suggested signature:
+  compute_class_normalized_fc_weights(
+      raw_gate, clean_probabilities, *,
+      alpha, support_pseudocount=10.0, max_class_multiplier=2.0
+  ) -> dict
+
+Return at least:
+- normalized_sample_weights
+- class_effective_support
+- reference_support
+- class_multipliers
+- sample_multiplier
+- raw_gate_sum
+- normalized_weight_sum
+- max_sample_multiplier
+
+Validation:
+- raw_gate is finite, positive, shape [N];
+- clean_probabilities is finite, non-negative, shape [N,K], rows sum to one;
+- all support values and outputs are finite;
+- normalized weights are positive;
+- per-class multipliers are in [1, 2];
+- sample multiplier is in [1, 2] before global sum normalization;
+- no gradient is retained.
+
+Important: this is a sample-weight correction for FC-LC only. It must not alter
+the EM posterior, clean probabilities, BCL positive weights, BCL denominator,
+instance positive mass, or the estimated transition/prior.
+
+============================================================
+4. POST-HOC DIAGNOSTICS
+============================================================
+
+After candidate weights have been frozen, open TRAIN truth only for evaluation.
+Use the same clean/noisy grouping protocol as audit_v21_g5_fc_cc.py.
+
+For each candidate, report:
+A. Per-subset mean weight and total weight mass:
+   Clean_Many, Clean_Medium, Clean_Few,
+   Noisy_Many, Noisy_Medium, Noisy_Few,
+   Noisy_Few_to_Medium.
+B. Clean_Few / Clean_Many normalized weight-mass ratio.
+C. Noisy_Few_to_Medium weight mass and its ratio to FC_raw.
+D. Overall noisy weight-mass fraction.
+E. Per-class effective support and multiplier min/median/max, plus the classes
+   receiving the maximum cap.
+F. Raw r reliability diagnostics (Brier, ECE, AUROC, AP), explicitly showing
+   that r itself is unchanged for both CNW candidates.
+G. A comparison table against FC_raw and FC_CC_default.
+
+Because the current FC loss normalizes weights per mini-batch, also report a
+batch-normalized diagnostic if the deterministic Ep161 sample order / batch
+partition can be reconstructed from the existing training protocol. If it
+cannot be reconstructed exactly, clearly label whole-TRAIN weight mass as an
+offline proxy; do not claim it equals the exact training gradient contribution.
+
+Do not select alpha or any hyperparameter by maximizing sealed-truth metrics.
+Report all pre-registered candidates.
+
+============================================================
+5. PRE-REGISTERED SAFETY SCREEN
+============================================================
+
+A candidate is eligible for a later training smoke only if all conditions hold:
+1. Clean_Few normalized weight mass rises by at least 10% relative to FC_raw.
+2. Noisy_Few_to_Medium normalized weight mass rises by no more than 5%
+   relative to FC_raw.
+3. Overall noisy weight-mass fraction rises by no more than 1.0 percentage
+   point relative to FC_raw.
+4. All class/sample multipliers remain within the fixed [1, 2] bound before
+   global rescaling.
+5. r Brier/ECE/AUROC/AP are exactly unchanged for CNW candidates (within
+   numerical tolerance), because only the loss weights may change.
+
+These are a conservative screening gate, not proof of test improvement. If no
+candidate passes, stop the G5-FC class-normalization path; do not expand into a
+large hyperparameter sweep. Revisit the reliability/transition estimator or
+conclude that FC sample reweighting is not the right repair.
+
+If one candidate passes, report it as eligible for a later matched causal
+training experiment only. Do not start training in this task.
+
+============================================================
+6. TESTS AND EXECUTION
+============================================================
+
+Add tests for:
+- alpha=0 identity behavior;
+- low-support class gets multiplier >= high-support class;
+- all multipliers obey [1, 2];
+- total normalized weight sum equals raw gate sum;
+- sample multiplier bounds;
+- permutation invariance;
+- diffuse/near-zero class support remains finite due tau;
+- invalid shapes, non-finite values, non-normalized probabilities are rejected;
+- outputs are detached;
+- r/raw_gate input is not mutated;
+- no truth labels are accepted or required.
+
+Run:
+  python -m pytest -q BCL_LTN/tests/test_g5_fc_weight_normalization.py
+  python -m pytest -q BCL_LTN/tests/test_g5_lsrg.py
+
+Then run:
+  python -m BCL_LTN.audit_v21_g5_fc_weight_norm --device cuda:0
+
+If the local verified data/checkpoint are unavailable, do not fabricate a
+result and do not bypass SHA checks. Report the exact missing artifact.
+
+Commit the script, tests, JSON report and Markdown report on this branch.
+Do not merge the branch. Do not launch 200-epoch training.
