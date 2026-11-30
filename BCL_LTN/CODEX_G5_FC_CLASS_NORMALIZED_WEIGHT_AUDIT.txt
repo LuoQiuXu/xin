@@ -121,6 +121,12 @@ FC loss already computes a weighted mean with denominator sum(batch_weights).
 Candidate names:
 - FC_raw: u = g
 - FC_CC_default: reproduce existing CC_default exactly as a negative control
+
+For apples-to-apples weight-mass diagnostics, rescale FC_CC_default weights by
+one global positive scalar so their total sum also equals sum_i(g[i]). Do not
+change its per-sample relative weights or its calibrated-r diagnostic. This
+avoids confusing a global scale change with a class-allocation change.
+
 - FC_CNW_sqrt_cap2: alpha=0.5, tau=10, cap=2, one-sided tail boost
 - FC_CNW_linear_cap2: alpha=1.0, tau=10, cap=2, one-sided tail boost
 
