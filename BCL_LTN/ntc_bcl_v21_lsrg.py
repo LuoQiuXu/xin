@@ -211,8 +211,13 @@ def calibrate_class_conditional_reliability(
         raise ValueError("max_logit_shift must be finite and non-negative")
     if float(min_anchor_mass) < 0.0 or not math.isfinite(float(min_anchor_mass)):
         raise ValueError("min_anchor_mass must be finite and non-negative")
-    if float(many_count_threshold) <= 0.0 or float(few_count_threshold) <= 0.0:
-        raise ValueError("frequency count thresholds must be positive")
+    if (
+        not math.isfinite(float(many_count_threshold))
+        or not math.isfinite(float(few_count_threshold))
+        or float(many_count_threshold) <= 0.0
+        or float(few_count_threshold) <= 0.0
+    ):
+        raise ValueError("frequency count thresholds must be finite and positive")
     if float(few_count_threshold) > float(many_count_threshold):
         raise ValueError("few_count_threshold cannot exceed many_count_threshold")
     if float(eps) <= 0.0 or not math.isfinite(float(eps)):
