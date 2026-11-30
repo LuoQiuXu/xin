@@ -253,22 +253,22 @@ def _build_markdown(summary: Dict[str, object]) -> str:
         "",
         "## Gate Distribution by Clean/Noisy and Frequency Group",
         "",
-        "| Candidate | Clean Many g | Clean Medium g | Clean Few g | Noisy Few→Medium g | Clean Few/Many |",
+        "| Candidate | Clean Many raw→cal | Clean Medium raw→cal | Clean Few raw→cal | Noisy Few→Medium raw→cal | Clean Few/Many |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for candidate in summary["candidates"]:
         sub = candidate["subsets"]
-        def fmt_group(key: str) -> str:
-            return _fmt(sub[key]["calibrated_g_mean"], 4)
-        few_to_medium = sub["Noisy_Few_to_Medium"]["calibrated_g_mean"]
+        def fmt_pair(key: str) -> str:
+            return f"{_fmt(sub[key]['raw_g_mean'], 4)}→{_fmt(sub[key]['calibrated_g_mean'], 4)}"
+        few_to_medium = "Noisy_Few_to_Medium"
         lines.append(
-            f"| {candidate['candidate']} | {fmt_group('Clean_Many')} | {fmt_group('Clean_Medium')} | "
-            f"{fmt_group('Clean_Few')} | {_fmt(few_to_medium, 4)} | "
+            f"| {candidate['candidate']} | {fmt_pair('Clean_Many')} | {fmt_pair('Clean_Medium')} | "
+            f"{fmt_pair('Clean_Few')} | {fmt_pair(few_to_medium)} | "
             f"{_fmt(candidate['clean_few_to_many_gate_ratio'], 4)} |"
         )
     lines.extend([
         "",
-        "## Reliability Calibration Diagnostics",
+        "## Overall Reliability Calibration Diagnostics",
         "",
         "| Candidate | Brier raw→cal | ECE raw→cal | Noisy AUROC | Noisy AP |",
         "| --- | ---: | ---: | ---: | ---: |",
@@ -282,6 +282,21 @@ def _build_markdown(summary: Dict[str, object]) -> str:
         )
     lines.extend([
         "",
+        "## Per-Group Noise Detection",
+        "",
+        "| Candidate | True group | Noisy AUROC | Noisy AP |",
+        "| --- | --- | ---: | ---: |",
+    ])
+    for candidate in summary["candidates"]:
+        for group in ("Many", "Medium", "Few"):
+            metric = candidate["subsets"][f"Noisy_{group}"]
+            lines.append(
+                f"| {candidate['candidate']} | {group} | "
+                f"{_fmt(metric['calibrated_noisy_roc_auc'])} | "
+                f"{_fmt(metric['calibrated_noisy_pr_auc'])} |"
+            )
+    lines.extend([
+        "",
         "## Interpretation Guardrails",
         "",
         "- Do not select a hyperparameter by maximizing metrics on sealed TRAIN truth.",
@@ -292,7 +307,6 @@ def _build_markdown(summary: Dict[str, object]) -> str:
         f"- official_test_opens: {summary['official_test_opens']}",
     ])
     return "\n".join(lines) + "\n"
-
 
 def run_audit(
     *,
