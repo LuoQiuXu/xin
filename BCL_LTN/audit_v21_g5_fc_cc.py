@@ -49,13 +49,13 @@ DEFAULT_INDICES = (
     / "cifar100lt_if100_train_indices_seed0.npy"
 )
 DEFAULT_RUN_DIR = (
-    MAIN_REPO_ROOT
+    WORKTREE_ROOT
     / "BCL_LTN"
     / "outputs"
     / "NTC_BCL_V21_G5_A1_FC_cifar100n_real_seed42_20261130"
 )
 DEFAULT_OUT_DIR = (
-    MAIN_REPO_ROOT
+    WORKTREE_ROOT
     / "BCL_LTN"
     / "outputs"
     / "NTC_BCL_V21_G5_FC_CC_OFFLINE_AUDIT_20261130"
