@@ -250,3 +250,96 @@ def test_g5_cli_config_schedule_validation_and_provenance():
 
     prov = train_mod.collect_source_provenance()
     assert "BCL_LTN/ntc_bcl_v21_lsrg.py" in prov["v2_source_sha256"]
+
+
+def test_g5_ablation_parity_checker_and_markdown_builder(tmp_path):
+    import json
+    import numpy as np
+    from BCL_LTN.audit_v21_g5_ablation import (
+        build_g5_ablation_markdown,
+        verify_pre_gate_causal_parity,
+    )
+
+    def make_run(dir_path, diverge_at_161: bool):
+        (dir_path / "em_snapshots").mkdir(parents=True, exist_ok=True)
+        ckpts = []
+        for ep in (40, 100, 160, 180, 200):
+            tag = f"{ep}_{'div' if (diverge_at_161 and ep >= 180) else 'same'}"
+            ckpts.append({
+                "epoch": ep,
+                "model_state_sha256": f"m_{tag}",
+                "ema_state_sha256": f"e_{tag}",
+            })
+        summary = {
+            "provenance": {
+                "v2_source_dirty": False,
+                "regime_manifest_observed_sha256": "obs_sha",
+                "init": {"model_state_sha256": "init_sha"},
+            },
+            "checkpoints": ckpts,
+        }
+        (dir_path / "run_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+        hist_lines = []
+        for ep in range(1, 201):
+            lc = 1.0 + (0.05 if (diverge_at_161 and ep >= 161) else 0.0)
+            hist_lines.append(json.dumps({
+                "epoch": ep,
+                "loss_lc": lc,
+                "loss_bcl": 2.0,
+                "sample_order_sha256": f"ord_{ep}",
+            }))
+        (dir_path / "history.jsonl").write_text("\n".join(hist_lines) + "\n", encoding="utf-8")
+        for ep in range(20, 161, 5):
+            np.savez(
+                dir_path / "em_snapshots" / f"epoch_{ep:03d}.npz",
+                blended_transition=np.eye(3, dtype=np.float64),
+                blended_prior=np.array([0.5, 0.3, 0.2], dtype=np.float64),
+            )
+
+    base = tmp_path / "a0"
+    arm = tmp_path / "a2"
+    make_run(base, diverge_at_161=False)
+    make_run(arm, diverge_at_161=True)
+    parity = verify_pre_gate_causal_parity(base, arm, start_epoch=161)
+    assert parity["ep1_to_160_max_loss_diff"] == 0.0
+    assert parity["ep1_to_160_sample_order_all_eq"] is True
+    assert parity["ep20_to_160_max_em_T_diff"] == 0.0
+    assert parity["first_sgd_loss_diff_epoch"] == 161
+    assert parity["checkpoints"]["160"]["model_sha_eq"] is True
+    assert parity["checkpoints"]["180"]["model_sha_eq"] is False
+
+    md = build_g5_ablation_markdown({
+        "official_test_opens": 0,
+        "truth_opens": 1,
+        "pre_gate_causal_parity": {"A2_G5_BCL": parity},
+        "arms": [{
+            "arm": "A0_G3E",
+            "student_overall": 42.0, "student_many": 55.0, "student_medium": 44.0, "student_few": 24.0,
+            "ema_overall": 42.0, "ema_many": 55.0, "ema_medium": 44.0, "ema_few": 24.0,
+            "ep200_student_mem_pct": 33.0, "ep200_ema_mem_pct": 33.0,
+            "ep160_to_200_new_mem": 600, "ep160_to_200_forgotten_mem": 100,
+            "ep200_few_to_med_mem_of_51": 21, "ep200_clean_train_few": 70.0,
+            "ep200_dir_cos_mean": 0.04, "ep200_semantic_pos_mass": 2.9, "ep200_instance_pos_min": 1.0,
+            "ep200_clean_train_overall": 85.0, "ep200_clean_train_many": 86.0, "ep200_clean_train_medium": 80.0,
+        }],
+        "factorial_2x2_effects": {
+            "student_overall": {
+                "delta_a2_vs_a0": 0.14, "delta_a1_vs_a0": 0.65, "delta_a3_vs_a0": 0.56,
+                "fc_main_effect": 0.54, "bcl_main_effect": 0.02, "interaction": -0.23,
+            }
+        },
+        "resonance_buckets": [{
+            "arm": "A0_G3E", "epoch": 200,
+            "Neither_count": 100, "Neither_pct": 50.0,
+            "Student_only_count": 10, "Student_only_pct": 5.0,
+            "Teacher_only_count": 10, "Teacher_only_pct": 5.0,
+            "Both_count": 80, "Both_pct": 40.0,
+        }],
+        "gate_protection": [{
+            "arm": "A2_G5_BCL", "epoch": 160,
+            "clean_overall_g": 0.94, "clean_many_g": 0.95, "clean_medium_g": 0.88, "clean_few_g": 0.78,
+            "noisy_overall_g": 0.60, "noisy_few_to_med_g": 0.68, "noisy_few_to_med_r_lt_05_pct": 43.1,
+        }],
+    })
+    assert "Strict Pre-Gate Causal Parity Check" in md
+    assert "2x2 Factorial Main Effects" in md
