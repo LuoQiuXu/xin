@@ -1257,7 +1257,7 @@ def write_v2_report(
             or any(stats.get("calibration_transition_source") == "effective" for _, stats in fit_rows)
         )
     )
-    g5_tags = {"fc": "G5-FC", "bcl": "G5-BCL", "joint": "G5-Joint"}
+    g5_tags = {"fc": "G5-FC", "fc_cc": "G5-FC-CC", "bcl": "G5-BCL", "joint": "G5-Joint"}
     version_tag = g5_tags.get(g5_mode) if is_g5 else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
     cal_t_source = "effective" if (is_g4 or is_g3e) else "raw"
     g5_line = (
@@ -1266,6 +1266,12 @@ def write_v2_report(
         if is_g5
         else None
     )
+    if g5_mode == "fc_cc":
+        g5_line += (
+            f" Class-conditional calibration: anchor_threshold={g5_cfg.cc_anchor_threshold}, "
+            f"anchor_power={g5_cfg.cc_anchor_power}, shrinkage_mass={g5_cfg.cc_shrinkage_mass}, "
+            f"max_logit_shift={g5_cfg.cc_max_logit_shift}, positive-only correction."
+        )
     module_a_line = (
         (
             f"- Module A (`mg_dtdd`): Maturity-Gated Dual-Transition Drift Detector + independent `alpha_T` controller "
@@ -1414,6 +1420,7 @@ def write_v2_report(
     ])
     g5_report_names = {
         "fc": "NTC_BCL_V21_G5_FC_REPORT.md",
+        "fc_cc": "NTC_BCL_V21_G5_FC_CC_REPORT.md",
         "bcl": "NTC_BCL_V21_G5_BCL_REPORT.md",
         "joint": "NTC_BCL_V21_G5_JOINT_REPORT.md",
     }
@@ -1510,6 +1517,13 @@ def train_v2(args: argparse.Namespace) -> None:
             "g5_start_epoch": g5_cfg.start_epoch,
             "g5_w_min": g5_cfg.w_min,
             "g5_eps": g5_cfg.eps,
+            "g5_cc_anchor_threshold": g5_cfg.cc_anchor_threshold,
+            "g5_cc_anchor_power": g5_cfg.cc_anchor_power,
+            "g5_cc_shrinkage_mass": g5_cfg.cc_shrinkage_mass,
+            "g5_cc_max_logit_shift": g5_cfg.cc_max_logit_shift,
+            "g5_cc_min_anchor_mass": g5_cfg.cc_min_anchor_mass,
+            "g5_cc_many_count_threshold": g5_cfg.cc_many_count_threshold,
+            "g5_cc_few_count_threshold": g5_cfg.cc_few_count_threshold,
         },
     }
     if getattr(args, "module_a_mode", "none") == "mg_dtdd":
@@ -1732,7 +1746,17 @@ def train_v2(args: argparse.Namespace) -> None:
                             epoch=np.asarray(epoch, dtype=np.int64),
                             original_train_index=dataset.indices,
                             r_bayes_clean=g5_cache.r_values.cpu().numpy(),
+                            r_calibrated=g5_cache.calibrated_r_values.cpu().numpy(),
+                            g_raw_weight=g5_cache.raw_weights.cpu().numpy(),
                             g_weight=g5_cache.weights.cpu().numpy(),
+                            **(
+                                {
+                                    "p_clean_group_probabilities": g5_cache.group_probabilities.cpu().numpy(),
+                                    "group_logit_offsets": g5_cache.group_offsets.cpu().numpy(),
+                                }
+                                if g5_cfg.use_class_conditional_calibration
+                                else {}
+                            ),
                         )
                     g5_meta["snapshot_path"] = str(g5_snap_path)
                     g5_meta["snapshot_sha256"] = file_sha256(g5_snap_path)
@@ -2038,6 +2062,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--g5-start-epoch", type=int, default=161)
     parser.add_argument("--g5-w-min", type=float, default=0.25)
     parser.add_argument("--g5-eps", type=float, default=1e-12)
+    parser.add_argument("--g5-cc-anchor-threshold", type=float, default=0.65)
+    parser.add_argument("--g5-cc-anchor-power", type=float, default=2.0)
+    parser.add_argument("--g5-cc-shrinkage-mass", type=float, default=50.0)
+    parser.add_argument("--g5-cc-max-logit-shift", type=float, default=0.35)
+    parser.add_argument("--g5-cc-min-anchor-mass", type=float, default=10.0)
+    parser.add_argument("--g5-cc-many-count-threshold", type=float, default=100.0)
+    parser.add_argument("--g5-cc-few-count-threshold", type=float, default=20.0)
     return parser.parse_args(argv)
 
 
