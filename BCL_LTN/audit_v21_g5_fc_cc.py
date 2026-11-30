@@ -228,6 +228,15 @@ def _evaluate_candidate(
                 _average_precision(noisy[mask], (1.0 - calibrated_r)[mask]) if count else None
             ),
         }
+    row["per_group_noise_detection"] = {}
+    for group in ("Many", "Medium", "Few"):
+        group_mask = clean_groups == group
+        row["per_group_noise_detection"][group] = {
+            "count": int(group_mask.sum()),
+            "noisy_count": int(noisy[group_mask].sum()),
+            "noisy_roc_auc": _roc_auc(noisy[group_mask], (1.0 - calibrated_r)[group_mask]),
+            "noisy_pr_auc": _average_precision(noisy[group_mask], (1.0 - calibrated_r)[group_mask]),
+        }
     few_to_medium = subset_masks["Noisy_Few_to_Medium"]
     row["few_to_medium_r_lt_05_pct"] = (
         float(100.0 * (raw_r[few_to_medium] < 0.5).mean())
@@ -289,11 +298,11 @@ def _build_markdown(summary: Dict[str, object]) -> str:
     ])
     for candidate in summary["candidates"]:
         for group in ("Many", "Medium", "Few"):
-            metric = candidate["subsets"][f"Noisy_{group}"]
+            metric = candidate["per_group_noise_detection"][group]
             lines.append(
-                f"| {candidate['candidate']} | {group} | "
-                f"{_fmt(metric['calibrated_noisy_roc_auc'])} | "
-                f"{_fmt(metric['calibrated_noisy_pr_auc'])} |"
+                f"| {candidate['candidate']} | {group} (N={metric['count']}) | "
+                f"{_fmt(metric['noisy_roc_auc'])} | "
+                f"{_fmt(metric['noisy_pr_auc'])} |"
             )
     lines.extend([
         "",
