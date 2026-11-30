@@ -1,0 +1,260 @@
+CODEX TASK — G5 Posterior Reliability Identifiability Audit
+Date: 2026-11-30
+
+Repository: LuoQiuXu/xin
+Target branch: research/ntc-bcl-v21-g5-posterior-identifiability-audit-20261130
+Base commit: f608020eaf5e4f05368660c876c6a9c6f0e533a2
+
+============================================================
+0. SCIENTIFIC DECISION AND SCOPE
+============================================================
+
+The FC-CC and CNW offline audits are negative. Do NOT implement another
+sample/class reweighting rule and do NOT launch any training.
+
+The current evidence points to posterior reliability, not class-frequency
+allocation, as the unresolved bottleneck:
+
+- At Ep160, Clean_Few mean r=0.7102, while Noisy_Few_to_Medium mean r=0.5698.
+- At Ep195, these rise to 0.7520 and 0.6079 respectively: both move upward,
+  with almost no improvement in their separation.
+- Noisy_Few_to_Medium r<0.5 falls from 43.1% at Ep160 to 37.3% at Ep195.
+- In the same run, realized TRAIN noise is 0.3597, but blended estimated noise
+  falls from 0.3081 at Ep160 to 0.2654 at Ep195.
+- Blended T diagonal MAE worsens from 0.1490 to 0.1656.
+- The run provenance explicitly says module_a_mode=none.
+
+The purpose of this task is ONE final diagnostic decision gate:
+determine whether the poor G5 reliability separation is primarily caused by
+the estimated transition matrix T, the estimated clean prior pi, or the EMA
+visual posterior p_bal itself.
+
+Do not treat this as a new method proposal. Do not tune parameters after
+seeing truth metrics.
+
+============================================================
+1. IMPLEMENTATION — OFFLINE ONLY
+============================================================
+
+Add:
+  BCL_LTN/audit_v21_g5_posterior_identifiability.py
+  BCL_LTN/tests/test_g5_posterior_identifiability.py
+
+Write:
+  BCL_LTN/outputs/NTC_BCL_V21_G5_POSTERIOR_IDENTIFIABILITY_AUDIT_20261130/
+
+Reuse the verified data/checkpoint/transform/manifest/RegimeTruthGate pipeline
+from:
+  BCL_LTN/audit_v21_g5_fc_cc.py
+  BCL_LTN/audit_v21_g5_fc_weight_norm.py
+
+Do not modify:
+- train_ntc_bcl_v2.py
+- ntc_bcl_v21_lsrg.py
+- ntc_bcl_v2_losses.py
+- transition/prior estimators
+- existing FC-CC or CNW audits
+- training configs or checkpoints
+
+Do not run training, resume training, evaluate official TEST, or alter any
+training output. If required local data/checkpoints are missing, fail closed.
+
+============================================================
+2. VERIFIED INPUTS
+============================================================
+
+Use the A1-G5-FC CIFAR100N Real Seed 42 run:
+  BCL_LTN/outputs/NTC_BCL_V21_G5_A1_FC_cifar100n_real_seed42_20261130/
+
+Observed TRAIN manifest SHA256:
+  a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c
+
+Checkpoint epochs:
+- Ep160 file SHA256:
+  4edb93f246fa73e9b02f862ef27f683200f630bd543b8ca6f002ccb7255bbe42
+  EMA state SHA256:
+  2f2b880c3b61f46c87c33f5a3728a24eb48d7489aed5e65c6434e4471a0bfda4
+- Ep180 file SHA256:
+  84e62c10e122ab1627ac9db395fd596fc94d5de5288e9b9eb0b5bcbdae04313b
+  EMA state SHA256:
+  04011a43dee8e1c3fa1b1dd01fcd37406e02b3d30445f3602cdb3748db6a6cf6
+- Ep200 file SHA256:
+  ba62dd22231fbb2061aa4ef70db0d395d475e7f312295f1e61842d0d4a487951
+  EMA state SHA256:
+  5baf492c59f5c1116ad0728cc9a42942484aef75c7d2f7517f716b120aadd242
+
+The checkpoint stores:
+  estimated_clean_prior
+  estimated_transition
+  ema_model_state
+
+Verify exact file hashes and state hashes before use. Never silently substitute
+another checkpoint or branch artifact.
+
+Use the same deterministic TRAIN evaluation transform and same EMA teacher
+probability semantics as the existing FC-CC/CNW audits. Reuse
+compute_em_bayes_clean_posterior() or an exact audited equivalent. Do not
+reinterpret teacher logits/probabilities.
+
+============================================================
+3. FACTORIAL POSTERIOR COUNTERFACTUALS
+============================================================
+
+For each checkpoint epoch 160, 180, 200, obtain:
+- p_bal from the verified EMA teacher using the existing audit pipeline;
+- pi_hat and T_hat from that exact checkpoint.
+
+Before opening TRAIN truth, compute and freeze the estimated-posterior
+counterfactual:
+  E/E: estimated pi_hat + estimated T_hat
+
+Then open TRAIN truth once through RegimeTruthGate. Truth is diagnostic only.
+Construct:
+  pi_oracle = smoothed clean TRAIN class counts, normalized;
+  T_oracle[c,j] = smoothed count(clean_label=c, observed_label=j),
+                  normalized row-wise.
+
+Use a fixed Jeffreys smoothing constant of 0.5 for oracle pi and T. Record
+per-class clean row support so low-support Few rows are not mistaken for a
+high-confidence oracle. Also report the unsmoothed empirical counts.
+
+Evaluate four posterior conditions using the SAME p_bal for a given epoch:
+
+1. E/E: pi_hat + T_hat (actual online estimate)
+2. E/O: pi_hat + T_oracle (isolates transition estimation)
+3. O/E: pi_oracle + T_hat (isolates prior estimation)
+4. O/O: pi_oracle + T_oracle (diagnostic upper bound only)
+
+For each condition:
+  p_clean(c|x) = normalize_c(p_bal(c|x) * pi[c])
+  gamma_i(c) = normalize_c(p_clean(c|x) * T[c, observed_i])
+  r_i = gamma_i(observed_i)
+
+Keep all oracle-derived conditions strictly post-hoc. They must never be passed
+to training, used to construct a trainable candidate, or used to select
+hyperparameters.
+
+============================================================
+4. REQUIRED DIAGNOSTICS
+============================================================
+
+Use exactly the same clean/noisy subset and Many/Medium/Few grouping protocol
+as audit_v21_g5_fc_cc.py. In particular, preserve the existing definition of
+Noisy_Few_to_Medium; do not redefine it based on model predictions.
+
+For each epoch and each of the four conditions, report:
+
+A. Reliability by subset:
+- Clean_Few
+- Clean_Medium
+- Noisy_Few_to_Medium
+- Noisy_Few
+- Noisy_Medium
+- Noisy_Overall
+
+For each subset: n, mean/median r, q10/q90, r<0.2%, r<0.5%, mean g where
+g=0.25+0.75*r.
+
+B. Discrimination:
+- Overall clean-vs-noisy Brier, ECE, AUROC, AP.
+- Pairwise AUROC and AP for Clean_Few vs Noisy_Few_to_Medium.
+- Pairwise AUROC and AP for Clean_Few vs all Noisy_Few.
+- Report sample counts next to every pairwise metric.
+- Add deterministic stratified bootstrap 95% CIs for the two pairwise AUROCs
+  (seed=42, 1000 replicates); if a bootstrap replicate lacks either class,
+  discard it and report the number retained.
+
+C. Transition/prior estimation error:
+- estimated and oracle noise rate;
+- T diagonal MAE, row-TV, and class-group diagonal MAE;
+- pi MAE, KL and Few/Many prior ratio;
+- T_hat vs T_oracle for each Few clean-class row, with row support;
+- pooled Few->Medium transition mass for estimated and oracle T.
+Use the same class-group definitions as the FC-CC audit.
+
+D. Posterior decomposition:
+- For the 51 Noisy_Few_to_Medium samples, report mean p_bal mass on their
+  clean truth class (post-hoc diagnostic), mean p_bal mass on observed class,
+  and the corresponding estimated/oracle likelihood terms T[c,y_obs].
+- Show whether E/O changes r primarily through the transition likelihood or
+  whether the visual posterior already dominates the result.
+
+E. Leakage/provenance:
+- candidate_construction_before_truth=true for E/E;
+- official_test_opens=0;
+- exact truth_opens count;
+- manifest/checkpoint/EMA hashes;
+- exact evaluation transform identifier;
+- no training code modified.
+
+Do not use truth metrics to alter pi_hat, T_hat, p_bal, or any estimator.
+
+============================================================
+5. PRE-REGISTERED DECISION RULE
+============================================================
+
+This audit is the final gate before deciding whether G5 reliability gating is
+worth another training experiment. No parameter sweep follows.
+
+Interpretation:
+
+A. Transition estimation is the primary bottleneck only if E/O, relative to
+E/E, satisfies BOTH:
+- Noisy_Few_to_Medium mean r decreases by at least 0.10;
+- Clean_Few mean r decreases by no more than 0.03;
+AND pairwise AUROC (Clean_Few vs Noisy_Few_to_Medium) improves by at least
+0.05 with bootstrap evidence reported.
+
+If this passes, recommend one future matched experiment using the already
+offline-screened A3_soft transition-drift treatment with G5-FC/CNW disabled.
+Do not implement or train it in this task.
+
+B. Prior estimation is the primary bottleneck only if O/E materially improves
+the same separation without materially lowering Clean_Few reliability.
+Note: prior-only counterfactuals previously showed risk; report honestly.
+
+C. If only O/O passes, the issue is joint T/pi estimation. Recommend one
+joint estimator correction, not a new sample-weight gate.
+
+D. If even O/O fails to separate Clean_Few from Noisy_Few_to_Medium, conclude
+that the current EMA p_bal posterior is insufficient for G5 reliability
+gating. Stop the G5-FC/CNW/CC family. Do not invent another frequency weight.
+
+A3_soft is a pre-existing offline candidate, not permission to launch training.
+Its use in a future experiment is conditional on outcome A or C and a separate
+explicit decision.
+
+============================================================
+6. TESTS AND EXECUTION
+============================================================
+
+Tests should cover:
+- exact row orientation T[clean, observed];
+- posterior normalization and r = gamma[observed];
+- E/E reproduces compute_em_bayes_clean_posterior() exactly within tolerance;
+- E/O changes only T while holding p_bal and pi fixed;
+- O/E changes only pi while holding p_bal and T fixed;
+- oracle T/pi are never constructed before truth access;
+- low-support smoothing remains finite;
+- invalid shapes, non-finite values, zero rows rejected;
+- deterministic bootstrap reproducibility;
+- input arrays/tensors are not mutated.
+
+Run:
+  python -m pytest -q BCL_LTN/tests/test_g5_posterior_identifiability.py
+  python -m pytest -q BCL_LTN/tests/test_g5_lsrg.py
+  python -m pytest -q BCL_LTN/tests/test_g5_fc_weight_normalization.py
+
+Then:
+  python -m BCL_LTN.audit_v21_g5_posterior_identifiability --device cuda:0
+
+If any checkpoint/data/hash is unavailable, stop and report the exact missing
+artifact. Do not bypass provenance or SHA checks.
+
+Commit only:
+- audit script
+- focused tests
+- JSON report
+- Markdown report
+
+Do not merge this branch. Do not modify production code. Do not launch training.
