@@ -350,7 +350,7 @@ def test_class_conditional_calibration_lifts_underconfident_few_without_reorderi
 
     # Expected clean counts are 120 / 40 / 30 / 10 -> Many / Medium / Medium / Few.
     pi = torch.tensor([0.60, 0.20, 0.15, 0.05], dtype=torch.float64)
-    r = torch.tensor([0.90, 0.80, 0.70, 0.60, 0.50, 0.40], dtype=torch.float64)
+    r = torch.tensor([0.90, 0.80, 0.70, 0.60, 0.50, 0.60], dtype=torch.float64)
     p_clean = torch.tensor(
         [
             [0.95, 0.02, 0.02, 0.01],
