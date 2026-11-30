@@ -427,7 +427,13 @@ class EstimatedTransitionForwardCorrection(nn.Module):
         log_t = self.log_transition.to(logits)
         return torch.logsumexp(log_clean.unsqueeze(2) + log_t.unsqueeze(0), dim=1)
 
-    def forward(self, logits: torch.Tensor, observed_targets: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        logits: torch.Tensor,
+        observed_targets: torch.Tensor,
+        *,
+        sample_weights: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         log_clean = F.log_softmax(self._adjusted_logits(logits), dim=1)
         if observed_targets.ndim != 1 or observed_targets.shape[0] != logits.shape[0]:
             raise ValueError("observed_targets must have shape [batch]")
@@ -441,7 +447,18 @@ class EstimatedTransitionForwardCorrection(nn.Module):
         if bool(torch.any((targets < 0) | (targets >= logits.shape[1]))):
             raise ValueError("observed target outside class range")
         selected_log_t = self.log_transition.to(logits)[:, targets].T
-        return -torch.logsumexp(log_clean + selected_log_t, dim=1).mean()
+        per_sample_loss = -torch.logsumexp(log_clean + selected_log_t, dim=1)
+        if sample_weights is None:
+            return per_sample_loss.mean()
+        w = sample_weights.detach().to(device=logits.device, dtype=per_sample_loss.dtype)
+        if (
+            w.ndim != 1
+            or w.shape[0] != logits.shape[0]
+            or not bool(torch.isfinite(w).all())
+            or bool(torch.any(w <= 0))
+        ):
+            raise ValueError("sample_weights must be a positive finite [batch] tensor")
+        return (w * per_sample_loss).sum() / w.sum().clamp_min(1e-12)
 
 
 class NoiseAwareSoftBalancedContrastiveLossV2(nn.Module):
@@ -503,6 +520,7 @@ class NoiseAwareSoftBalancedContrastiveLossV2(nn.Module):
         soft_targets: Optional[torch.Tensor] = None,
         *,
         semantic_ramp: float = 1.0,
+        sample_reliability_gate: Optional[torch.Tensor] = None,
         return_diagnostics: bool = False,
     ):
         if not math.isfinite(semantic_ramp) or not 0.0 <= semantic_ramp <= 1.0:
@@ -527,10 +545,16 @@ class NoiseAwareSoftBalancedContrastiveLossV2(nn.Module):
                 "semantic_ramp": 0.0,
                 "anchor_positive_mass_mean": 1.0,
                 "anchor_positive_mass_min": 1.0,
+                "instance_positive_mass_min": 1.0,
+                "instance_positive_mass_max": 1.0,
+                "semantic_positive_mass_mean": 0.0,
                 "denominator_weight_min": 1.0,
                 "denominator_weight_median": 1.0,
                 "q_entropy_mean": math.log(self.num_classes),
                 "q_reliability_mean": 0.0,
+                "g5_gate_mean": 1.0,
+                "g5_gate_min": 1.0,
+                "g5_effective_reliability_mean": 0.0,
             }
 
         batch_size, _, feat_dim = two_view_features.shape
@@ -550,19 +574,35 @@ class NoiseAwareSoftBalancedContrastiveLossV2(nn.Module):
             raise ValueError("every soft-target row must have finite positive mass")
         q = q / q_mass
         reliability = self.confidence_reliability(q)
+        if sample_reliability_gate is None:
+            effective_reliability = reliability
+            g_mean = 1.0
+            g_min = 1.0
+        else:
+            gate = sample_reliability_gate.detach().to(device=q.device, dtype=q.dtype)
+            if (
+                gate.ndim != 1
+                or gate.shape[0] != batch_size
+                or not bool(torch.isfinite(gate).all())
+                or bool(torch.any((gate < 0.0) | (gate > 1.0)))
+            ):
+                raise ValueError("sample_reliability_gate must be a finite [batch] tensor in [0, 1]")
+            effective_reliability = reliability * gate
+            g_mean = float(gate.mean().item())
+            g_min = float(gate.min().item())
 
         prototype_q = torch.eye(self.num_classes, device=q.device, dtype=q.dtype)
         candidate_q = torch.cat((q, q, prototype_q), dim=0)
         anchor_q = torch.cat((q, q), dim=0)
         candidate_reliability = torch.cat(
             (
-                reliability,
-                reliability,
+                effective_reliability,
+                effective_reliability,
                 torch.ones(self.num_classes, device=q.device, dtype=q.dtype),
             ),
             dim=0,
         )
-        anchor_reliability = torch.cat((reliability, reliability), dim=0)
+        anchor_reliability = torch.cat((effective_reliability, effective_reliability), dim=0)
 
         num_anchors = 2 * batch_size
         logits_mask = torch.ones(
@@ -626,14 +666,21 @@ class NoiseAwareSoftBalancedContrastiveLossV2(nn.Module):
 
         q_safe = q.clamp_min(1e-12)
         q_entropy = float(-(q_safe * q_safe.log()).sum(dim=1).mean().item())
+        paired_weights = positive_weights[anchor_indices, paired_indices]
         return loss, {
             "semantic_ramp": float(semantic_ramp),
             "anchor_positive_mass_mean": float(positive_mass.mean().item()),
             "anchor_positive_mass_min": float(positive_mass.min().item()),
+            "instance_positive_mass_min": float(paired_weights.min().item()),
+            "instance_positive_mass_max": float(paired_weights.max().item()),
+            "semantic_positive_mass_mean": float((positive_mass - paired_weights).mean().item()),
             "denominator_weight_min": float(denominator_weight.min().item()),
             "denominator_weight_median": float(denominator_weight.median().item()),
             "q_entropy_mean": q_entropy,
             "q_reliability_mean": float(reliability.mean().item()),
+            "g5_gate_mean": g_mean,
+            "g5_gate_min": g_min,
+            "g5_effective_reliability_mean": float(effective_reliability.mean().item()),
         }
 
 

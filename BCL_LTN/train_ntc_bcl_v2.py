@@ -93,6 +93,12 @@ from BCL_LTN.ntc_bcl_v21_calibration import (
     calibrate_clean_prior,
     observed_fit_statistics,
 )
+from BCL_LTN.ntc_bcl_v21_lsrg import (
+    VALID_G5_MODES,
+    G5Config,
+    SampleReliabilityCache,
+    build_g5_config,
+)
 from BCL_LTN.train_noisy_bcl import (
     FIXED_INDICES_SHA256,
     FIXED_TRAIN_SOURCE_SHA256,
@@ -317,6 +323,8 @@ def sgd_step_v2(
     semantic_ramp: float,
     q_temperature: float,
     prototype_input_mode: str,
+    fc_sample_weights: Optional[torch.Tensor] = None,
+    bcl_reliability_gate: Optional[torch.Tensor] = None,
     smoke: bool = False,
 ) -> Dict[str, object]:
     """Run one matched 3-view FP32 forward-backward-SGD step and update EMA teacher."""
@@ -361,10 +369,11 @@ def sgd_step_v2(
             two_views,
             q,
             semantic_ramp=semantic_ramp,
+            sample_reliability_gate=bcl_reliability_gate,
             return_diagnostics=True,
         )
 
-    lc_loss = correction(v1_logits, observed)
+    lc_loss = correction(v1_logits, observed, sample_weights=fc_sample_weights)
     total_loss = compose_group_loss("BCL", lc_loss, bcl_loss)
 
     loss_vec = torch.stack((lc_loss.detach(), bcl_loss.detach(), total_loss.detach()))
@@ -693,6 +702,8 @@ def run_gpu_smoke(
 ) -> Dict[str, object]:
     """Run 1-batch FP32 Smoke on both warmup (ramp=0) and semantic (ramp>0) + EM check."""
     torch.cuda.empty_cache()
+    g5_cfg = build_g5_config(args)
+    g5_smoke_em: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None
     records = {}
     for phase_name, epoch_idx, ramp_val in (
         ("warmup_instance", 0, 0.0),
@@ -765,6 +776,7 @@ def run_gpu_smoke(
             new_pi = upd["new_prior"]
             new_t = upd["new_transition"]
             correction.update_transition_and_prior(new_pi, new_t)
+            g5_smoke_em = (probs.detach().clone(), new_pi.detach().clone(), new_t.detach().clone())
             health = measure_prototype_and_classifier_health(
                 model.classifier.weight, model.prototype_mlp
             )
@@ -805,6 +817,78 @@ def run_gpu_smoke(
         print(
             f"[SMOKE v2:{phase_name}] LC={step['loss_lc']:.4f} BCL={step['loss_bcl']:.4f} "
             f"calls={sgd_calls}",
+            flush=True,
+        )
+        del model, ema_teacher, correction, contrastive, optimizer
+
+    if g5_cfg.enabled:
+        if g5_smoke_em is None:
+            raise RuntimeError("G5 smoke requires semantic_active EM update")
+        s_probs, s_pi, s_t = g5_smoke_em
+        model, ema_teacher, correction, contrastive, optimizer, _, _ = (
+            build_training_objects(init_state, observed_counts, args, device)
+        )
+        correction.update_transition_and_prior(s_pi, s_t)
+        g5_cache = SampleReliabilityCache(dataset.indices, torch.from_numpy(dataset.observed).long())
+        g5_init = g5_cache.update_from_em(
+            epoch=g5_cfg.init_em_epoch,
+            teacher_probs=s_probs,
+            clean_prior=s_pi,
+            transition=s_t,
+            cfg=g5_cfg,
+        )
+        calls = watch_calls(model, optimizer)
+        loader, generator = make_train_loader(dataset)
+        ep_idx = g5_cfg.start_epoch - 1
+        epoch_seed, lr = seed_epoch(ep_idx, generator, optimizer)
+        views, observed, indices = next(iter(loader))
+        g_batch, _ = g5_cache.lookup_batch(indices, observed)
+        if g_batch.requires_grad or not bool(torch.isfinite(g_batch).all()):
+            raise RuntimeError("G5 smoke gate weights must be finite and detached")
+        if bool((g_batch < g5_cfg.w_min - 1e-6).any()) or bool((g_batch > 1.0 + 1e-6).any()):
+            raise RuntimeError("G5 smoke gate weights fell outside [w_min, 1.0]")
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        t0 = time.perf_counter()
+        step = sgd_step_v2(
+            model,
+            ema_teacher,
+            views,
+            observed,
+            correction,
+            contrastive,
+            optimizer,
+            device,
+            semantic_ramp=1.0,
+            q_temperature=args.q_temperature,
+            prototype_input_mode=args.prototype_input_mode,
+            fc_sample_weights=(g_batch if g5_cfg.use_fc_weight else None),
+            bcl_reliability_gate=(g_batch if g5_cfg.use_bcl_gate else None),
+            smoke=True,
+        )
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        elapsed = time.perf_counter() - t0
+        if abs(float(step["instance_positive_mass_min"]) - 1.0) > 1e-6:
+            raise RuntimeError(f"G5 must keep instance positive weight=1.0, got {step['instance_positive_mass_min']}")
+        if truth_gate.opens or truth_gate.denied or test_gate.opens or test_gate.denied:
+            raise RuntimeError("Isolation gate violated during G5 GPU Smoke")
+        records["g5_active"] = {
+            "passed": True,
+            "g5_mode": g5_cfg.mode,
+            "epoch_index": ep_idx,
+            "epoch_seed": epoch_seed,
+            "lr": lr,
+            "semantic_ramp": 1.0,
+            "identity": batch_identity(views, observed, indices),
+            "actual_calls": dict(calls),
+            "seconds": elapsed,
+            "g5_init": g5_init,
+            **step,
+        }
+        print(
+            f"[SMOKE v2:g5_active({g5_cfg.mode})] LC={step['loss_lc']:.4f} BCL={step['loss_bcl']:.4f} "
+            f"g_mean={step['g5_gate_mean']:.4f} inst_pos={step['instance_positive_mass_min']:.3f}",
             flush=True,
         )
         del model, ema_teacher, correction, contrastive, optimizer
@@ -1023,11 +1107,54 @@ def offline_truth_and_estimator_audit(
             }
         )
     json_dump(output_dir / "online_em_truth_audit.json", {"rows": em_audit_rows})
+
+    g5_audit_rows = []
+    g5_dir = output_dir / "g5_snapshots"
+    if g5_dir.is_dir():
+        g5_paths = sorted(g5_dir.glob("epoch_*.npz"))
+        if g5_paths:
+            clean_mask = ~noisy_mask
+            clean_arr = clean.astype(np.int64)
+            obs_arr = dataset.observed.astype(np.int64)
+            few_to_med = noisy_mask & np.isin(clean_arr, groups["Few"]) & np.isin(obs_arr, groups["Medium"])
+            subsets = (
+                ("Clean_Overall", clean_mask),
+                ("Clean_Many", clean_mask & np.isin(clean_arr, groups["Many"])),
+                ("Clean_Medium", clean_mask & np.isin(clean_arr, groups["Medium"])),
+                ("Clean_Few", clean_mask & np.isin(clean_arr, groups["Few"])),
+                ("Noisy_Overall", noisy_mask),
+                ("Noisy_Many", noisy_mask & np.isin(clean_arr, groups["Many"])),
+                ("Noisy_Medium", noisy_mask & np.isin(clean_arr, groups["Medium"])),
+                ("Noisy_Few", noisy_mask & np.isin(clean_arr, groups["Few"])),
+                ("Noisy_Few_to_Medium", few_to_med),
+            )
+            for g5_path in g5_paths:
+                with np.load(g5_path, allow_pickle=False) as garr:
+                    if not np.array_equal(garr["original_train_index"], dataset.indices):
+                        raise RuntimeError(f"G5 snapshot indices mismatch in {g5_path}")
+                    r_arr = garr["r_bayes_clean"].astype(np.float64)
+                    g_arr = garr["g_weight"].astype(np.float64)
+                    ep_val = int(garr["epoch"].item())
+                subset_stats = {}
+                for sname, smask in subsets:
+                    cnt = int(smask.sum())
+                    if cnt > 0:
+                        subset_stats[sname] = {
+                            "count": cnt,
+                            "g_mean": float(g_arr[smask].mean()),
+                            "r_mean": float(r_arr[smask].mean()),
+                            "r_lt_05_pct": float(100.0 * (r_arr[smask] < 0.5).mean()),
+                            "r_lt_02_pct": float(100.0 * (r_arr[smask] < 0.2).mean()),
+                        }
+                g5_audit_rows.append({"epoch": ep_val, "subsets": subset_stats})
+            json_dump(output_dir / "g5_offline_truth_audit.json", {"rows": g5_audit_rows})
+
     return {
         "realized_noise_rate": float(t_manifest["realized_noise_rate"]),
         "student_rows": student_rows,
         "ema_rows": ema_rows,
         "em_audit_rows": em_audit_rows,
+        "g5_audit_rows": g5_audit_rows,
         "truth_opens": truth_gate.opens,
     }
 
@@ -1121,6 +1248,8 @@ def write_v2_report(
         getattr(args, "module_a_mode", "none") == "mg_dtdd"
         or any(stats.get("module_a") is not None for _, stats in fit_rows)
     )
+    g5_mode = str(getattr(args, "g5_mode", "off"))
+    is_g5 = g5_mode != "off"
     is_g3e = (
         not is_g4
         and (
@@ -1128,8 +1257,15 @@ def write_v2_report(
             or any(stats.get("calibration_transition_source") == "effective" for _, stats in fit_rows)
         )
     )
-    version_tag = "G4" if is_g4 else ("G3-E" if is_g3e else "G3")
+    g5_tags = {"fc": "G5-FC", "bcl": "G5-BCL", "joint": "G5-Joint"}
+    version_tag = g5_tags.get(g5_mode) if is_g5 else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
     cal_t_source = "effective" if (is_g4 or is_g3e) else "raw"
+    g5_line = (
+        f"- Module G5 (`{g5_mode}`): EM-posterior semantic reliability gating starting Ep `{getattr(args, 'g5_start_epoch', 161)}` "
+        f"(w_min=`{getattr(args, 'g5_w_min', 0.25)}`, refresh every EM step; instance-pair positive=1.0, support/denom invariant)."
+        if is_g5
+        else None
+    )
     module_a_line = (
         (
             f"- Module A (`mg_dtdd`): Maturity-Gated Dual-Transition Drift Detector + independent `alpha_T` controller "
@@ -1151,6 +1287,7 @@ def write_v2_report(
         f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
         f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + transition blend={args.transition_blend}",
         module_a_line,
+        *( (g5_line,) if g5_line is not None else () ),
         "",
     ]
     if fit_rows:
@@ -1220,20 +1357,74 @@ def write_v2_report(
             "",
         ])
 
+    g5_online_rows = [
+        (epoch, stats["g5_update"])
+        for epoch, stats in fit_rows
+        if stats.get("g5_update") is not None
+    ]
+    if g5_online_rows:
+        lines.extend([
+            "## Module G5 Online Posterior Gate Trajectory",
+            "",
+            "| Epoch | r mean | r median | r<0.5 N | r<0.2 N | g mean | g min | g median |",
+            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for epoch, g5m in g5_online_rows:
+            lines.append(
+                f"| {epoch} | {g5m['r_mean']:.4f} | {g5m['r_median']:.4f} | {g5m['r_lt_05_count']} | "
+                f"{g5m['r_lt_02_count']} | {g5m['g_mean']:.4f} | {g5m['g_min']:.4f} | {g5m['g_median']:.4f} |"
+            )
+        lines.append("")
+
+    g5_audit_rows = diag_summary.get("g5_audit_rows") or []
+    if g5_audit_rows:
+        lines.extend([
+            "## Offline Clean vs Noisy G5 Gate Protection Audit",
+            "",
+            "| Epoch | Clean O/Ma/Me/Fe mean g | Noisy O/Ma/Me/Fe mean g | Noisy Few->Med (N / mean g / r<0.5%) |",
+            "| ---: | --- | --- | --- |",
+        ])
+        for grow in g5_audit_rows:
+            sub = grow["subsets"]
+            cln_s = " / ".join(
+                f"{sub[k]['g_mean']:.3f}" if k in sub else "-"
+                for k in ("Clean_Overall", "Clean_Many", "Clean_Medium", "Clean_Few")
+            )
+            nsy_s = " / ".join(
+                f"{sub[k]['g_mean']:.3f}" if k in sub else "-"
+                for k in ("Noisy_Overall", "Noisy_Many", "Noisy_Medium", "Noisy_Few")
+            )
+            fm = sub.get("Noisy_Few_to_Medium")
+            fm_s = f"{fm['count']} / {fm['g_mean']:.3f} / {fm['r_lt_05_pct']:.1f}%" if fm else "-"
+            lines.append(f"| {grow['epoch']} | {cln_s} | {nsy_s} | {fm_s} |")
+        lines.append("")
+
     last = history_rows[-1]
     proto = last["prototype_health"]
+    inst_min = last.get("instance_positive_mass_min", 1.0)
+    sem_mean = last.get("semantic_positive_mass_mean", max(0.0, float(last["anchor_positive_mass_mean"]) - 1.0))
+    g5_ep_mean = last.get("g5_gate_mean", 1.0)
     lines.extend([
         "## Prototype & Contrastive Health (Final Epoch)",
         "",
         f"- Classifier `||W_c||` min / median / max: `{proto['classifier_weight_norm_min']:.4f}` / `{proto['classifier_weight_norm_median']:.4f}` / `{proto['classifier_weight_norm_max']:.4f}` (small weights <0.15: `{proto['small_weight_count']}`)",
         f"- Prototype off-diag cosine (dir input) mean / max: `{proto['dir_mean_offdiag_cosine']:.4f}` / `{proto['dir_max_offdiag_cosine']:.4f}`",
         f"- Prototype off-diag cosine (raw input) mean / max: `{proto['raw_mean_offdiag_cosine']:.4f}` / `{proto['raw_max_offdiag_cosine']:.4f}`",
-        f"- Soft-BCL q entropy mean: `{last['q_entropy_mean']:.4f}` | min denominator weight: `{last['denominator_weight_min']:.4f}` | anchor positive mass mean: `{last['anchor_positive_mass_mean']:.4f}`",
+        f"- Soft-BCL q entropy mean: `{last['q_entropy_mean']:.4f}` | min denominator weight: `{last['denominator_weight_min']:.4f}` | anchor pos mass: `{last['anchor_positive_mass_mean']:.4f}` | instance pos min: `{inst_min:.4f}` | semantic pos mean: `{sem_mean:.4f}` | final gate mean: `{g5_ep_mean:.4f}`",
     ])
+    g5_report_names = {
+        "fc": "NTC_BCL_V21_G5_FC_REPORT.md",
+        "bcl": "NTC_BCL_V21_G5_BCL_REPORT.md",
+        "joint": "NTC_BCL_V21_G5_JOINT_REPORT.md",
+    }
     report_name = (
-        "NTC_BCL_V21_G4_REPORT.md"
-        if is_g4
-        else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+        g5_report_names[g5_mode]
+        if is_g5
+        else (
+            "NTC_BCL_V21_G4_REPORT.md"
+            if is_g4
+            else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+        )
     )
     (output_dir / report_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1246,6 +1437,7 @@ def collect_source_provenance() -> Dict[str, object]:
         "BCL_LTN/noise_transition_estimator.py",
         "BCL_LTN/ntc_bcl_v21_calibration.py",
         "BCL_LTN/mg_dtdd_detector.py",
+        "BCL_LTN/ntc_bcl_v21_lsrg.py",
     )
     git_branch = subprocess.check_output(
         ["git", "branch", "--show-current"], cwd=ROOT, text=True
@@ -1285,6 +1477,7 @@ def train_v2(args: argparse.Namespace) -> None:
         regime_dir, args.data_root, args.indices_file
     )
     cal_transition_source = resolve_calibration_transition_source(args)
+    g5_cfg = build_g5_config(args)
     init_state, init_meta = verified_seed42_initialization(args.base_root)
     provenance = {
         **source_prov,
@@ -1313,6 +1506,10 @@ def train_v2(args: argparse.Namespace) -> None:
             "denominator_epsilon": args.denominator_epsilon,
             "q_temperature": args.q_temperature,
             "prototype_input_mode": args.prototype_input_mode,
+            "g5_mode": g5_cfg.mode,
+            "g5_start_epoch": g5_cfg.start_epoch,
+            "g5_w_min": g5_cfg.w_min,
+            "g5_eps": g5_cfg.eps,
         },
     }
     if getattr(args, "module_a_mode", "none") == "mg_dtdd":
@@ -1352,6 +1549,9 @@ def train_v2(args: argparse.Namespace) -> None:
     em_dir.mkdir()
     pred_dir = args.output / "train_predictions"
     pred_dir.mkdir()
+    g5_dir = (args.output / "g5_snapshots") if g5_cfg.enabled else None
+    if g5_dir is not None:
+        g5_dir.mkdir()
 
     model, ema_teacher, correction, contrastive, optimizer, cur_prior, cur_transition = (
         build_training_objects(init_state, observed_counts, args, device)
@@ -1361,6 +1561,7 @@ def train_v2(args: argparse.Namespace) -> None:
     calls = watch_calls(model, optimizer)
     loader, generator = make_train_loader(dataset)
     obs_tensor = torch.from_numpy(dataset.observed).long()
+    g5_cache = SampleReliabilityCache(dataset.indices, obs_tensor) if g5_cfg.enabled else None
     sorted_indices = np.sort(dataset.indices)
 
     ckpt_epochs = sorted(
@@ -1385,10 +1586,16 @@ def train_v2(args: argparse.Namespace) -> None:
             loss_sums = np.zeros(3, dtype=np.float64)
             q_entropy_sum = 0.0
             pos_mass_sum = 0.0
+            inst_mass_min = float("inf")
+            sem_mass_sum = 0.0
+            g5_gate_sum = 0.0
+            g5_gate_min = float("inf")
+            g5_eff_rel_sum = 0.0
             denom_min = float("inf")
             seen = correct = 0
             all_indices = []
             label_counts = np.zeros(K, dtype=np.int64)
+            use_g5_this_epoch = g5_cfg.enabled and (epoch >= g5_cfg.start_epoch)
 
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
@@ -1398,6 +1605,14 @@ def train_v2(args: argparse.Namespace) -> None:
             for views, observed, indices in loader:
                 all_indices.append(indices.numpy().copy())
                 label_counts += np.bincount(observed.numpy(), minlength=K)
+                fc_weights = None
+                bcl_gate = None
+                if use_g5_this_epoch:
+                    g_batch, _ = g5_cache.lookup_batch(indices, observed)
+                    if g5_cfg.use_fc_weight:
+                        fc_weights = g_batch
+                    if g5_cfg.use_bcl_gate:
+                        bcl_gate = g_batch
                 step = sgd_step_v2(
                     model,
                     ema_teacher,
@@ -1410,11 +1625,18 @@ def train_v2(args: argparse.Namespace) -> None:
                     semantic_ramp=ramp,
                     q_temperature=args.q_temperature,
                     prototype_input_mode=args.prototype_input_mode,
+                    fc_sample_weights=fc_weights,
+                    bcl_reliability_gate=bcl_gate,
                 )
                 bs = len(observed)
                 loss_sums += np.asarray([step["loss_lc"], step["loss_bcl"], step["loss_total"]]) * bs
                 q_entropy_sum += step["q_entropy_mean"] * bs
                 pos_mass_sum += step["anchor_positive_mass_mean"] * bs
+                inst_mass_min = min(inst_mass_min, float(step["instance_positive_mass_min"]))
+                sem_mass_sum += float(step["semantic_positive_mass_mean"]) * bs
+                g5_gate_sum += float(step["g5_gate_mean"]) * bs
+                g5_gate_min = min(g5_gate_min, float(step["g5_gate_min"]))
+                g5_eff_rel_sum += float(step["g5_effective_reliability_mean"]) * bs
                 denom_min = min(denom_min, step["denominator_weight_min"])
                 correct += step["observed_correct"]
                 seen += bs
@@ -1494,6 +1716,27 @@ def train_v2(args: argparse.Namespace) -> None:
                         alpha_t_applied=np.asarray(upd["alpha_t_applied"], dtype=np.float64),
                         calibration_transition_source=np.asarray(upd["calibration_transition_source"]),
                     )
+                g5_meta = None
+                if g5_cfg.enabled and epoch >= g5_cfg.init_em_epoch:
+                    g5_meta = g5_cache.update_from_em(
+                        epoch=epoch,
+                        teacher_probs=teacher_probs,
+                        clean_prior=cur_prior,
+                        transition=cur_transition,
+                        cfg=g5_cfg,
+                    )
+                    g5_snap_path = g5_dir / f"epoch_{epoch:03d}.npz"
+                    with g5_snap_path.open("xb") as gf:
+                        np.savez_compressed(
+                            gf,
+                            epoch=np.asarray(epoch, dtype=np.int64),
+                            original_train_index=dataset.indices,
+                            r_bayes_clean=g5_cache.r_values.cpu().numpy(),
+                            g_weight=g5_cache.weights.cpu().numpy(),
+                        )
+                    g5_meta["snapshot_path"] = str(g5_snap_path)
+                    g5_meta["snapshot_sha256"] = file_sha256(g5_snap_path)
+
                 em_meta = {
                     "epoch": epoch,
                     "student_state_sha256": state_dict_sha256(model.state_dict()),
@@ -1516,6 +1759,7 @@ def train_v2(args: argparse.Namespace) -> None:
                     "alpha_pi_applied": upd["alpha_pi_applied"],
                     "alpha_t_applied": upd["alpha_t_applied"],
                     "module_a": upd["module_a"],
+                    "g5_update": g5_meta,
                     "blended_prior_min": float(cur_prior.min().item()),
                     "blended_prior_max": float(cur_prior.max().item()),
                     "prior_update_delta": prior_delta,
@@ -1531,10 +1775,15 @@ def train_v2(args: argparse.Namespace) -> None:
                         f"({ma['controller_event']}) a_pi={upd['alpha_pi_applied']:.2f}"
                         f" a_T={upd['alpha_t_applied']:.2f}"
                     )
+                g5_note = (
+                    f" g5(r_mean={g5_meta['r_mean']:.3f}, r<0.5={g5_meta['r_lt_05_count']}, g_mean={g5_meta['g_mean']:.3f})"
+                    if g5_meta is not None
+                    else ""
+                )
                 print(
                     f"[EM @ Epoch {epoch:03d}] raw_noise={em_meta['raw_estimated_noise_rate']:.4f} "
                     f"blended_noise={em_meta['blended_estimated_noise_rate']:.4f} "
-                    f"p_min={em_meta['blended_prior_min']:.2e} conv={est.converged}{ctrl_note}",
+                    f"p_min={em_meta['blended_prior_min']:.2e} conv={est.converged}{ctrl_note}{g5_note}",
                     flush=True,
                 )
 
@@ -1550,6 +1799,13 @@ def train_v2(args: argparse.Namespace) -> None:
                 "observed_accuracy_percent": 100.0 * correct / seen,
                 "q_entropy_mean": float(q_entropy_sum / seen),
                 "anchor_positive_mass_mean": float(pos_mass_sum / seen),
+                "instance_positive_mass_min": float(inst_mass_min),
+                "semantic_positive_mass_mean": float(sem_mass_sum / seen),
+                "g5_mode": g5_cfg.mode,
+                "g5_active": use_g5_this_epoch,
+                "g5_gate_mean": float(g5_gate_sum / seen),
+                "g5_gate_min": float(g5_gate_min),
+                "g5_effective_reliability_mean": float(g5_eff_rel_sum / seen),
                 "denominator_weight_min": float(denom_min),
                 "prototype_health": {
                     "classifier_weight_norm_min": proto_health["classifier_weight_norm_min"],
@@ -1681,12 +1937,15 @@ def finalize_saved_run(args: argparse.Namespace) -> None:
         for entry in frozen_entries
     ]
     em_audit_rows = read_json(em_audit_path)["rows"]
+    g5_audit_path = args.output / "g5_offline_truth_audit.json"
+    g5_audit_rows = read_json(g5_audit_path)["rows"] if g5_audit_path.is_file() else []
     diag_summary = {
         "realized_noise_rate": (
             em_audit_rows[-1]["realized_noise_rate"] if em_audit_rows else float("nan")
         ),
         "student_rows": student_rows,
         "em_audit_rows": em_audit_rows,
+        "g5_audit_rows": g5_audit_rows,
     }
     test_summary = evaluate_final_test_once(
         args.output,
@@ -1775,6 +2034,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--mg-min-quarantine-steps", type=int, default=2)
     parser.add_argument("--mg-max-quarantine-steps", type=int, default=3)
     parser.add_argument("--mg-recovery-stable-steps", type=int, default=2)
+    parser.add_argument("--g5-mode", choices=VALID_G5_MODES, default="off")
+    parser.add_argument("--g5-start-epoch", type=int, default=161)
+    parser.add_argument("--g5-w-min", type=float, default=0.25)
+    parser.add_argument("--g5-eps", type=float, default=1e-12)
     return parser.parse_args(argv)
 
 
