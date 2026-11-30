@@ -348,7 +348,7 @@ def test_g5_ablation_parity_checker_and_markdown_builder(tmp_path):
 def test_class_conditional_calibration_lifts_underconfident_few_without_reordering_within_group():
     from BCL_LTN.ntc_bcl_v21_lsrg import calibrate_class_conditional_reliability
 
-    # Expected clean counts are 120 / 40 / 30 / 10 -> Many / Medium / Medium / Few.
+    # For this six-row unit fixture, thresholds 2.0 / 0.5 create all three groups.
     pi = torch.tensor([0.60, 0.20, 0.15, 0.05], dtype=torch.float64)
     r = torch.tensor([0.90, 0.80, 0.70, 0.60, 0.50, 0.60], dtype=torch.float64)
     p_clean = torch.tensor(
@@ -372,6 +372,8 @@ def test_class_conditional_calibration_lifts_underconfident_few_without_reorderi
         shrinkage_mass=1.0,
         max_logit_shift=0.50,
         min_anchor_mass=0.0,
+        many_count_threshold=2.0,
+        few_count_threshold=0.5,
     )
     assert not out["r_calibrated"].requires_grad
     assert torch.all(out["group_offsets"] >= 0.0)
@@ -401,6 +403,8 @@ def test_class_conditional_calibration_is_identity_when_anchor_support_is_insuff
         p_clean,
         pi,
         min_anchor_mass=10.0,
+        many_count_threshold=2.0,
+        few_count_threshold=0.5,
     )
     assert torch.equal(out["group_offsets"], torch.zeros(3))
     assert torch.allclose(out["r_calibrated"], r.float(), atol=1e-6)
@@ -417,6 +421,8 @@ def test_fc_cc_g5_cache_returns_calibrated_gate_but_raw_reliability():
         cc_anchor_threshold=0.55,
         cc_shrinkage_mass=1.0,
         cc_min_anchor_mass=0.0,
+        cc_many_count_threshold=2.0,
+        cc_few_count_threshold=0.5,
     )
     probs = torch.tensor(
         [
