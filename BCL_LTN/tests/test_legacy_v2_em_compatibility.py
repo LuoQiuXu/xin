@@ -180,7 +180,7 @@ def test_legacy_v2_em_skips_calibration_piw_a3_and_g5(
     assert upd["piw_applied"] is False
     assert upd["calibration_applied"] is False
 
-    # Passing any controller under legacy_v2_em must fail closed.
+    # Passing any controller or non-0.35 transition_blend under legacy_v2_em must fail closed.
     with pytest.raises(RuntimeError, match="legacy_v2_em forbids"):
         train_v2_mod.dispatch_em_update(
             epoch=20,
@@ -191,6 +191,21 @@ def test_legacy_v2_em_skips_calibration_piw_a3_and_g5(
             cur_transition=cur_t,
             args=args,
             controller=object(),  # type: ignore[arg-type]
+        )
+    bad_args = train_v2_mod.parse_args(
+        ["--legacy-v2-em", "--seed", "44", "--output", str(tmp_path / "leg_bad")]
+    )
+    bad_args.transition_blend = 0.5
+    with pytest.raises(RuntimeError, match="transition_blend=0.35"):
+        train_v2_mod.dispatch_em_update(
+            epoch=20,
+            probs=probs,
+            obs_tensor=obs_tensor,
+            observed_counts_tensor=obs_counts,
+            cur_prior=cur_pi,
+            cur_transition=cur_t,
+            args=bad_args,
+            controller=None,
         )
 
 
@@ -214,13 +229,23 @@ def test_legacy_cli_parameter_constraints_and_report(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="g5-mode"):
             train_v2_mod.parse_args(["--legacy-v2-em", "--g5-mode", g5, "--output", out_dir])
 
-    # Forbids passing prior calibration transition source.
+    # Forbids passing prior calibration transition source or non-0.35 transition_blend.
     with pytest.raises(ValueError, match="prior-calibration-transition-source"):
         train_v2_mod.parse_args(
             [
                 "--legacy-v2-em",
                 "--prior-calibration-transition-source",
                 "raw",
+                "--output",
+                out_dir,
+            ]
+        )
+    with pytest.raises(ValueError, match="transition-blend"):
+        train_v2_mod.parse_args(
+            [
+                "--legacy-v2-em",
+                "--transition-blend",
+                "0.5",
                 "--output",
                 out_dir,
             ]

@@ -80,10 +80,10 @@ try {
 
     $gitBranch = (& git branch --show-current).Trim()
     $gitHead = (& git rev-parse HEAD).Trim()
-    $dirtyStatus = & git status --porcelain -- BCL_LTN/train_ntc_bcl_v2.py BCL_LTN/ntc_bcl_v2_losses.py BCL_LTN/noise_transition_estimator.py BCL_LTN/ntc_bcl_v21_calibration.py BCL_LTN/ntc_bcl_v21_a3_soft.py BCL_LTN/mg_dtdd_detector.py BCL_LTN/ntc_bcl_v21_lsrg.py
+    $dirtyStatus = & git status --porcelain -- BCL_LTN/train_ntc_bcl_v2.py BCL_LTN/ntc_bcl_v2_losses.py BCL_LTN/noise_transition_estimator.py BCL_LTN/ntc_bcl_v21_calibration.py BCL_LTN/ntc_bcl_v21_a3_soft.py BCL_LTN/mg_dtdd_detector.py BCL_LTN/ntc_bcl_v21_lsrg.py BCL_LTN/audit_paired_seed_runs.py BCL_LTN/run_paired_seed43_44.ps1
     Write-Host "git_branch=$gitBranch git_head=$gitHead"
     if ($RunFormal -and $dirtyStatus) {
-        throw "Refusing formal training while tracked v2 source files are dirty:`n$($dirtyStatus -join "`n")"
+        throw "Refusing formal training while tracked v2/audit/runner files are dirty:`n$($dirtyStatus -join "`n")"
     }
 
     Invoke-CheckedPython (
@@ -139,7 +139,6 @@ try {
         "--a3-alpha-t-post-freeze", "0.0"
     )
 
-    Write-Host "=== Step 3: 6 GPU Smokes (Seed 42/43/44 x Legacy/Estimator-only) ==="
     $SmokeRoot = Join-Path $PairedRoot "smoke"
     $SmokeSpecs = @(
         @{ Seed = 42; Method = "legacy_v2"; Extra = $LegacyExtra },
@@ -149,25 +148,58 @@ try {
         @{ Seed = 44; Method = "legacy_v2"; Extra = $LegacyExtra },
         @{ Seed = 44; Method = "estimator_only"; Extra = $EstExtra }
     )
+    $allSmokeReceiptsPresent = $true
+    $anySmokeDirNonEmpty = $false
     foreach ($spec in $SmokeSpecs) {
         $outDir = Join-Path $SmokeRoot ("seed$($spec.Seed)\$($spec.Method)")
-        Assert-DirEmptyOrMissing $outDir
-    }
-    foreach ($spec in $SmokeSpecs) {
-        $outDir = Join-Path $SmokeRoot ("seed$($spec.Seed)\$($spec.Method)")
-        $cmdArgs = $TrainModuleArgs + $CommonArgs + @("--seed", "$($spec.Seed)", "--smoke-only", "--output", $outDir) + $spec.Extra
-        Invoke-CheckedPython $cmdArgs "GPU Smoke seed$($spec.Seed)/$($spec.Method)"
+        $receiptPath = Join-Path $outDir "smoke_receipt.json"
+        if (Test-Path $outDir) {
+            $items = @(Get-ChildItem -Force $outDir)
+            if ($items.Count -gt 0) {
+                $anySmokeDirNonEmpty = $true
+            }
+        }
+        if (-not (Test-Path $receiptPath)) {
+            $allSmokeReceiptsPresent = $false
+        }
     }
 
-    Write-Host "=== Step 4: Smoke Pairing Audit + Seed42 Smoke Regression ==="
-    Invoke-CheckedPython (
-        $AuditModuleArgs + @(
-            "--mode", "smoke",
-            "--paired-root", $PairedRoot,
-            "--smoke-root", $SmokeRoot,
-            "--verify-seed42-regression"
-        )
-    ) "Smoke Pairing Audit"
+    if ($RunFormal -and $allSmokeReceiptsPresent) {
+        Write-Host "=== Step 3/4: Validating & Reusing Verified Existing Smoke Artifacts ==="
+        Invoke-CheckedPython (
+            $AuditModuleArgs + @(
+                "--mode", "smoke",
+                "--paired-root", $PairedRoot,
+                "--smoke-root", $SmokeRoot,
+                "--verify-seed42-regression",
+                "--check-only"
+            )
+        ) "Existing Smoke Pairing Audit Check"
+    }
+    else {
+        Write-Host "=== Step 3: 6 GPU Smokes (Seed 42/43/44 x Legacy/Estimator-only) ==="
+        if ($anySmokeDirNonEmpty) {
+            foreach ($spec in $SmokeSpecs) {
+                $outDir = Join-Path $SmokeRoot ("seed$($spec.Seed)\$($spec.Method)")
+                Assert-DirEmptyOrMissing $outDir
+            }
+        }
+        foreach ($spec in $SmokeSpecs) {
+            $outDir = Join-Path $SmokeRoot ("seed$($spec.Seed)\$($spec.Method)")
+            $cmdArgs = $TrainModuleArgs + $CommonArgs + @("--seed", "$($spec.Seed)", "--smoke-only", "--output", $outDir) + $spec.Extra
+            Invoke-CheckedPython $cmdArgs "GPU Smoke seed$($spec.Seed)/$($spec.Method)"
+        }
+
+        Write-Host "=== Step 4: Smoke Pairing Audit + Seed42 Smoke Regression ==="
+        Invoke-CheckedPython (
+            $AuditModuleArgs + @(
+                "--mode", "smoke",
+                "--paired-root", $PairedRoot,
+                "--smoke-root", $SmokeRoot,
+                "--verify-seed42-regression"
+            )
+        ) "Smoke Pairing Audit"
+    }
 
     if (-not $RunFormal) {
         Write-Host "=== Default Mode Complete: 6 GPU Smokes & Pairing Audit Passed. Formal 200-epoch training NOT started (pass -RunFormal to run). ==="

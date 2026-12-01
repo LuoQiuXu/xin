@@ -26,6 +26,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import pickle
 import random
@@ -737,6 +738,8 @@ def execute_legacy_v2_em_update(
         raise RuntimeError("legacy_v2_em requires module_a_mode='none'")
     if str(getattr(args, "g5_mode", "off")) != "off":
         raise RuntimeError("legacy_v2_em requires g5_mode='off'")
+    if not math.isclose(float(args.transition_blend), 0.35, rel_tol=0.0, abs_tol=1e-12):
+        raise RuntimeError("legacy_v2_em requires transition_blend=0.35")
 
     # Telemetry-only fit diagnostics; does not affect EM estimates.
     fit_stats = observed_fit_statistics(probs, obs_tensor)
@@ -2861,6 +2864,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
             raise ValueError(
                 "--legacy-v2-em forbids passing --prior-calibration-transition-source"
             )
+        if not math.isclose(float(args.transition_blend), 0.35, rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError("--legacy-v2-em requires --transition-blend 0.35")
         args.module_a_mode = "none"
     if args.estimator_only:
         if args.g5_mode != "off":

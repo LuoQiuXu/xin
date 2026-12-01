@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import statistics
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -27,6 +30,11 @@ from BCL_LTN.make_noisy_lt import group_class_ids
 
 SEED42_FILE_SHA256 = "6a86b7fe21062c079970856f08489c844543942ae260291c87e518572a3e2421"
 SEED42_MODEL_SHA256 = "11c52fe9e2b082b0c36ef025f19ae2d963dbc19c456e0d5aa17aac14fffdf440"
+FIXED_INDICES_SHA256 = "be73a9441289dbadec4190c8c30a1bfc551434f17b33f6dc0ceea7fb77340ac7"
+HISTORICAL_SEED42_HEADS = {
+    "bc222c341463b6aaf98fe039adb98527c76cbcb8",
+    "fef72e3d4c878f584d0b0ba39ef6a154f3fdfaf0",
+}
 DEFAULT_SEEDS = (42, 43, 44)
 TARGET_CKPT_EPOCHS = (40, 100, 160, 180, 200)
 DIAG_AUDIT_EPOCHS = (160, 180, 200)
@@ -200,6 +208,7 @@ def run_smoke_pairing_audit(
     seed42_legacy_baseline: Optional[Path] = None,
     seed42_est_baseline: Optional[Path] = None,
     seeds: Sequence[int] = DEFAULT_SEEDS,
+    write_artifacts: bool = True,
 ) -> Dict[str, object]:
     """Verify 6 GPU Smoke receipts and same-seed pairing invariants."""
     out_dir = output_dir or smoke_root
@@ -323,32 +332,33 @@ def run_smoke_pairing_audit(
         "per_seed": per_seed,
         "errors": errors,
     }
-    _write_json(out_dir / "smoke_pairing_audit.json", summary)
+    if write_artifacts:
+        _write_json(out_dir / "smoke_pairing_audit.json", summary)
 
-    lines = [
-        "# Paired Seed Smoke Audit Report",
-        "",
-        f"- Status: **{status}**",
-        f"- Distinct init SHAs across seeds `{list(seeds)}`: `{distinct_init_count}/{len(seeds)}`",
-        "",
-        "| Seed | Init Model SHA256 (prefix) | Warmup Identical | Semantic Identical | Warmup EpochSeed | Semantic EpochSeed | Status |",
-        "| ---: | --- | --- | --- | ---: | ---: | --- |",
-    ]
-    for seed in seeds:
-        ps = per_seed.get(str(seed), {})
-        ph = ps.get("phases") or {}
-        w = ph.get("warmup_instance") or {}
-        s = ph.get("semantic_active") or {}
-        lines.append(
-            f"| {seed} | `{str(ps.get('init_model_state_sha256', '-'))[:16]}` | "
-            f"`{w.get('matched', False)}` | `{s.get('matched', False)}` | "
-            f"`{w.get('epoch_seed', '-')}` | `{s.get('epoch_seed', '-')}` | "
-            f"`{'PASS' if ps.get('passed') else 'FAIL'}` |"
-        )
-    if errors:
-        lines.extend(["", "## Errors", ""])
-        lines.extend(f"- {e}" for e in errors)
-    (out_dir / "SMOKE_PAIRING_REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lines = [
+            "# Paired Seed Smoke Audit Report",
+            "",
+            f"- Status: **{status}**",
+            f"- Distinct init SHAs across seeds `{list(seeds)}`: `{distinct_init_count}/{len(seeds)}`",
+            "",
+            "| Seed | Init Model SHA256 (prefix) | Warmup Identical | Semantic Identical | Warmup EpochSeed | Semantic EpochSeed | Status |",
+            "| ---: | --- | --- | --- | ---: | ---: | --- |",
+        ]
+        for seed in seeds:
+            ps = per_seed.get(str(seed), {})
+            ph = ps.get("phases") or {}
+            w = ph.get("warmup_instance") or {}
+            s = ph.get("semantic_active") or {}
+            lines.append(
+                f"| {seed} | `{str(ps.get('init_model_state_sha256', '-'))[:16]}` | "
+                f"`{w.get('matched', False)}` | `{s.get('matched', False)}` | "
+                f"`{w.get('epoch_seed', '-')}` | `{s.get('epoch_seed', '-')}` | "
+                f"`{'PASS' if ps.get('passed') else 'FAIL'}` |"
+            )
+        if errors:
+            lines.extend(["", "## Errors", ""])
+            lines.extend(f"- {e}" for e in errors)
+        (out_dir / "SMOKE_PAIRING_REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     if errors:
         raise RuntimeError(f"Smoke pairing audit failed with {len(errors)} error(s): {errors[0]}")
@@ -493,6 +503,240 @@ def _few_class_distribution(per_class_correct: Sequence[int], few_ids: Sequence[
     }
 
 
+def _extract_indices_array_sha256(run_dir: Path) -> Optional[str]:
+    pred_path = run_dir / "train_predictions" / "epoch_200.npz"
+    if not pred_path.is_file():
+        return None
+    with np.load(pred_path, allow_pickle=False) as saved:
+        if "original_train_index" not in saved.files:
+            return None
+        idx_arr = np.ascontiguousarray(saved["original_train_index"].astype(np.int64))
+    return hashlib.sha256(idx_arr.tobytes()).hexdigest()
+
+
+def _verify_method_identity(
+    summary: Dict[str, object],
+    history: List[Dict[str, object]],
+    expected_seed: int,
+    method_label: str,
+    is_historical_seed42: bool,
+    errors: List[str],
+) -> Dict[str, object]:
+    prov = summary.get("provenance") or {}
+    hp = prov.get("hyperparams") or {}
+    em_rows = [
+        (int(row.get("epoch", -1)), row["em_update"])
+        for row in history
+        if row.get("em_update") is not None
+    ]
+
+    for row in history:
+        if row.get("g5_active") is True:
+            errors.append(
+                f"seed{expected_seed}/{method_label}: epoch {row.get('epoch')} had g5_active=True"
+            )
+            break
+        row_g5 = row.get("g5_mode")
+        if row_g5 is not None and str(row_g5) != "off":
+            errors.append(
+                f"seed{expected_seed}/{method_label}: epoch {row.get('epoch')} had g5_mode={row_g5}"
+            )
+            break
+
+    tb = hp.get("transition_blend")
+    if tb is None or not math.isclose(float(tb), 0.35, rel_tol=0.0, abs_tol=1e-12):
+        errors.append(
+            f"seed{expected_seed}/{method_label}: expected hyperparams.transition_blend=0.35, got {tb}"
+        )
+
+    if method_label == "legacy_v2":
+        if is_historical_seed42:
+            forbidden_hp = (
+                "estimator_only",
+                "module_a_mode",
+                "module_b",
+                "g5_mode",
+                "prior_calibration_transition_source",
+                "prior_calibration_lambda_h",
+            )
+            present_forbidden = [k for k in forbidden_hp if k in hp]
+            if present_forbidden:
+                errors.append(
+                    f"seed{expected_seed}/legacy_v2: historical baseline unexpectedly contains {present_forbidden}"
+                )
+            for ep, em in em_rows:
+                if (
+                    em.get("module_a") is not None
+                    or em.get("prior_calibration") is not None
+                    or em.get("g5_update") is not None
+                ):
+                    errors.append(
+                        f"seed{expected_seed}/legacy_v2: epoch {ep} em_update unexpectedly enabled v2.1/G5 module"
+                    )
+                    break
+            return {
+                "method_mode": "legacy_v2",
+                "historical_baseline": True,
+                "piw_applied": False,
+                "prior_calibration_applied": False,
+                "module_a_mode": "none",
+                "g5_mode": "off",
+                "transition_blend": tb,
+            }
+
+        for container_name, d in (("run_summary", summary), ("provenance", prov), ("hyperparams", hp)):
+            if d.get("em_mode") != "legacy_v2":
+                errors.append(
+                    f"seed{expected_seed}/legacy_v2: {container_name}.em_mode={d.get('em_mode')} != legacy_v2"
+                )
+            if d.get("PiW_applied") is not False:
+                errors.append(
+                    f"seed{expected_seed}/legacy_v2: {container_name}.PiW_applied={d.get('PiW_applied')} != False"
+                )
+            if d.get("prior_calibration_applied") is not False:
+                errors.append(
+                    f"seed{expected_seed}/legacy_v2: {container_name}.prior_calibration_applied={d.get('prior_calibration_applied')} != False"
+                )
+            if d.get("legacy_v2_em") is not True:
+                errors.append(
+                    f"seed{expected_seed}/legacy_v2: {container_name}.legacy_v2_em={d.get('legacy_v2_em')} != True"
+                )
+        for container_name, d in (("run_summary", summary), ("provenance", prov)):
+            if d.get("method_mode") != "legacy_v2":
+                errors.append(
+                    f"seed{expected_seed}/legacy_v2: {container_name}.method_mode={d.get('method_mode')} != legacy_v2"
+                )
+        if prov.get("module_a_mode") != "none" or hp.get("module_a_mode") != "none":
+            errors.append(
+                f"seed{expected_seed}/legacy_v2: module_a_mode must be 'none' (prov={prov.get('module_a_mode')}, hp={hp.get('module_a_mode')})"
+            )
+        if prov.get("g5_mode") != "off" or hp.get("g5_mode") != "off":
+            errors.append(
+                f"seed{expected_seed}/legacy_v2: g5_mode must be 'off' (prov={prov.get('g5_mode')}, hp={hp.get('g5_mode')})"
+            )
+        if hp.get("estimator_only") is not False:
+            errors.append(
+                f"seed{expected_seed}/legacy_v2: hyperparams.estimator_only must be False"
+            )
+        if hp.get("prior_calibration_transition_source") != "not_applied_legacy_v2":
+            errors.append(
+                f"seed{expected_seed}/legacy_v2: prior_calibration_transition_source={hp.get('prior_calibration_transition_source')} != not_applied_legacy_v2"
+            )
+        if not em_rows:
+            errors.append(f"seed{expected_seed}/legacy_v2: no em_update rows found in history")
+        for ep, em in em_rows:
+            if (
+                em.get("em_mode") != "legacy_v2"
+                or em.get("piw_applied") is not False
+                or em.get("calibration_applied") is not False
+                or em.get("calibration_transition_source") != "not_applied_legacy_v2"
+                or em.get("module_a") is not None
+                or em.get("g5_update") is not None
+            ):
+                errors.append(
+                    f"seed{expected_seed}/legacy_v2: epoch {ep} em_update violates legacy identity"
+                )
+                break
+        return {
+            "method_mode": "legacy_v2",
+            "historical_baseline": False,
+            "piw_applied": False,
+            "prior_calibration_applied": False,
+            "module_a_mode": "none",
+            "g5_mode": "off",
+            "transition_blend": tb,
+        }
+
+    # Estimator-only checks (both historical fef72e3 Seed 42 and new Seed 42/43/44).
+    if hp.get("estimator_only") is not True:
+        errors.append(f"seed{expected_seed}/estimator_only: hyperparams.estimator_only != True")
+    if hp.get("module_a_mode") != "a3_soft_nojs_continuous":
+        errors.append(
+            f"seed{expected_seed}/estimator_only: hyperparams.module_a_mode={hp.get('module_a_mode')} != a3_soft_nojs_continuous"
+        )
+    if hp.get("prior_calibration_transition_source") != "raw":
+        errors.append(
+            f"seed{expected_seed}/estimator_only: prior_calibration_transition_source={hp.get('prior_calibration_transition_source')} != raw"
+        )
+    if hp.get("module_b") != "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor":
+        errors.append(
+            f"seed{expected_seed}/estimator_only: unexpected module_b={hp.get('module_b')}"
+        )
+    if hp.get("g5_mode") != "off":
+        errors.append(f"seed{expected_seed}/estimator_only: hyperparams.g5_mode={hp.get('g5_mode')} != off")
+    if not math.isclose(float(hp.get("prior_calibration_lambda_h", float("nan"))), 1.0, rel_tol=0.0, abs_tol=1e-12):
+        errors.append(
+            f"seed{expected_seed}/estimator_only: prior_calibration_lambda_h={hp.get('prior_calibration_lambda_h')} != 1.0"
+        )
+    if not math.isclose(float(hp.get("prior_min_count", float("nan"))), 5.0, rel_tol=0.0, abs_tol=1e-12):
+        errors.append(
+            f"seed{expected_seed}/estimator_only: prior_min_count={hp.get('prior_min_count')} != 5.0"
+        )
+    if not em_rows:
+        errors.append(f"seed{expected_seed}/estimator_only: no em_update rows found in history")
+    for ep, em in em_rows:
+        ma = em.get("module_a")
+        if (
+            not isinstance(ma, dict)
+            or ma.get("mode") != "a3_soft_nojs_continuous"
+            or ma.get("d_js_enabled") is not False
+            or em.get("prior_calibration") is None
+            or em.get("calibration_transition_source") != "raw"
+            or em.get("g5_update") is not None
+        ):
+            errors.append(
+                f"seed{expected_seed}/estimator_only: epoch {ep} em_update violates Estimator-only identity"
+            )
+            break
+    if not is_historical_seed42:
+        for container_name, d in (("run_summary", summary), ("provenance", prov), ("hyperparams", hp)):
+            if d.get("em_mode") != "controlled_v21":
+                errors.append(
+                    f"seed{expected_seed}/estimator_only: {container_name}.em_mode={d.get('em_mode')} != controlled_v21"
+                )
+            if d.get("PiW_applied") is not True:
+                errors.append(
+                    f"seed{expected_seed}/estimator_only: {container_name}.PiW_applied={d.get('PiW_applied')} != True"
+                )
+            if d.get("prior_calibration_applied") is not True:
+                errors.append(
+                    f"seed{expected_seed}/estimator_only: {container_name}.prior_calibration_applied={d.get('prior_calibration_applied')} != True"
+                )
+            if d.get("legacy_v2_em") is not False:
+                errors.append(
+                    f"seed{expected_seed}/estimator_only: {container_name}.legacy_v2_em={d.get('legacy_v2_em')} != False"
+                )
+        for container_name, d in (("run_summary", summary), ("provenance", prov)):
+            if d.get("method_mode") != "estimator_only":
+                errors.append(
+                    f"seed{expected_seed}/estimator_only: {container_name}.method_mode={d.get('method_mode')} != estimator_only"
+                )
+        if prov.get("module_a_mode") != "a3_soft_nojs_continuous" or prov.get("g5_mode") != "off":
+            errors.append(
+                f"seed{expected_seed}/estimator_only: provenance module_a_mode/g5_mode mismatch"
+            )
+        for ep, em in em_rows:
+            if (
+                em.get("em_mode") != "controlled_v21"
+                or em.get("piw_applied") is not True
+                or em.get("calibration_applied") is not True
+            ):
+                errors.append(
+                    f"seed{expected_seed}/estimator_only: epoch {ep} em_update flags violate controlled_v21"
+                )
+                break
+
+    return {
+        "method_mode": "estimator_only",
+        "historical_baseline": is_historical_seed42,
+        "piw_applied": True,
+        "prior_calibration_applied": True,
+        "module_a_mode": "a3_soft_nojs_continuous",
+        "g5_mode": "off",
+        "transition_blend": tb,
+    }
+
+
 def _validate_and_load_run(
     run_dir: Path, expected_seed: int, method_label: str, errors: List[str]
 ) -> Optional[Dict[str, object]]:
@@ -556,21 +800,60 @@ def _validate_and_load_run(
 
     reg_obs_sha = summary.get("regime_manifest_observed_sha256") or prov.get("regime_manifest_observed_sha256")
     obs_sha = summary.get("observed_labels_sha256") or prov.get("observed_labels_sha256") or reg_obs_sha
-    idx_sha = summary.get("indices_sha256") or prov.get("indices_sha256")
+    if not reg_obs_sha or not obs_sha:
+        errors.append(
+            f"seed{expected_seed}/{method_label}: missing regime_manifest_observed_sha256 / observed_labels_sha256"
+        )
+
+    git_head = str(summary.get("git_head") or prov.get("git_head") or "")
+    is_historical_seed42 = (
+        expected_seed == 42
+        and git_head in HISTORICAL_SEED42_HEADS
+        and summary.get("method_mode") is None
+        and prov.get("method_mode") is None
+    )
+
+    sum_idx = summary.get("indices_sha256")
+    prov_idx = prov.get("indices_sha256")
+    if sum_idx is not None and prov_idx is not None and sum_idx != prov_idx:
+        errors.append(
+            f"seed{expected_seed}/{method_label}: top-level indices_sha256 != provenance.indices_sha256"
+        )
+    idx_sha = sum_idx if sum_idx is not None else prov_idx
+    idx_arr_sha = _extract_indices_array_sha256(run_dir)
+    if not is_historical_seed42:
+        if not idx_sha:
+            errors.append(f"seed{expected_seed}/{method_label}: missing required indices_sha256")
+        elif idx_sha != FIXED_INDICES_SHA256:
+            errors.append(
+                f"seed{expected_seed}/{method_label}: indices_sha256 {idx_sha} != {FIXED_INDICES_SHA256}"
+            )
+    if not idx_arr_sha:
+        errors.append(
+            f"seed{expected_seed}/{method_label}: missing train_predictions/epoch_200.npz original_train_index hash"
+        )
+
+    method_identity = _verify_method_identity(
+        summary, history, expected_seed, method_label, is_historical_seed42, errors
+    )
+
     test_sha = test_metrics.get("test_file_sha256")
     sum_test_sha = (summary.get("test_summary") or {}).get("test_file_sha256")
-    if test_sha != sum_test_sha:
-        errors.append(f"seed{expected_seed}/{method_label}: test_file_sha256 mismatch between final_test_metrics and run_summary")
+    if not test_sha or test_sha != sum_test_sha:
+        errors.append(f"seed{expected_seed}/{method_label}: test_file_sha256 missing or mismatch between final_test_metrics and run_summary")
 
     return {
         "run_dir": str(run_dir),
         "seed": expected_seed,
         "seed_proof": seed_proof,
+        "is_historical_seed42": is_historical_seed42,
         "method_mode": method_label,
+        "method_identity": method_identity,
         "init_model_state_sha256": init_model_sha,
         "regime_manifest_observed_sha256": reg_obs_sha,
         "observed_labels_sha256": obs_sha,
         "indices_sha256": idx_sha,
+        "indices_array_sha256": idx_arr_sha,
         "test_file_sha256": test_sha,
         "official_test_opens": sum_opens,
         "total_optimizer_updates": updates,
@@ -735,14 +1018,16 @@ def _write_formal_markdown_report(
         "",
         "## Per-Seed Pairing Integrity Checks",
         "",
-        "| Seed | Init Model SHA256 (prefix) | Test File SHA256 (prefix) | Same Epoch Order (200 ep) | Updates | Test Opens | Status |",
-        "| ---: | --- | --- | --- | ---: | ---: | --- |",
+        "| Seed | Init Model SHA256 (prefix) | Indices Array SHA (prefix) | Test File SHA256 (prefix) | Same Epoch Order (200 ep) | Method Identity Verified | Updates | Test Opens | Status |",
+        "| ---: | --- | --- | --- | --- | --- | ---: | ---: | --- |",
     ]
     for s in seeds:
         ps = payload["pairing_checks"][str(s)]
         lines.append(
             f"| {s} | `{str(ps.get('init_model_state_sha256', '-'))[:16]}` | "
+            f"`{str(ps.get('indices_array_sha256', '-'))[:16]}` | "
             f"`{str(ps.get('test_file_sha256', '-'))[:16]}` | `{ps.get('epoch_order_matched', False)}` | "
+            f"`{ps.get('method_identity_ok', False)}` | "
             f"`{ps.get('updates_ok', False)}` | `{ps.get('official_test_opens_ok', False)}` | "
             f"`{'PASS' if ps.get('passed') else 'FAIL'}` |"
         )
@@ -836,6 +1121,7 @@ def run_formal_paired_audit(
         updates_ok = False
         opens_ok = False
         init_sha = None
+        indices_arr_sha = None
         test_sha = None
 
         if leg is not None and est is not None:
@@ -850,17 +1136,40 @@ def run_formal_paired_audit(
                 seed_errors.append(f"seed{seed} regime_manifest_observed_sha256 mismatch")
             if leg["observed_labels_sha256"] != est["observed_labels_sha256"]:
                 seed_errors.append(f"seed{seed} observed_labels_sha256 mismatch")
-            if leg["indices_sha256"] is not None and est["indices_sha256"] is not None:
-                if leg["indices_sha256"] != est["indices_sha256"]:
-                    seed_errors.append(f"seed{seed} indices_sha256 mismatch")
+            if (
+                not leg["is_historical_seed42"]
+                and not est["is_historical_seed42"]
+                and leg["indices_sha256"] != est["indices_sha256"]
+            ):
+                seed_errors.append(f"seed{seed} indices_sha256 mismatch")
+            if not leg["indices_array_sha256"] or leg["indices_array_sha256"] != est["indices_array_sha256"]:
+                seed_errors.append(
+                    f"seed{seed} indices_array_sha256 missing or mismatch: {leg['indices_array_sha256']} != {est['indices_array_sha256']}"
+                )
+            else:
+                indices_arr_sha = leg["indices_array_sha256"]
             if leg["test_file_sha256"] != est["test_file_sha256"]:
                 seed_errors.append(f"seed{seed} test_file_sha256 mismatch")
             else:
                 test_sha = leg["test_file_sha256"]
                 test_shas.add(test_sha)
 
-            data_signatures.append((seed, leg["regime_manifest_observed_sha256"], leg["observed_labels_sha256"]))
-            data_signatures.append((seed, est["regime_manifest_observed_sha256"], est["observed_labels_sha256"]))
+            data_signatures.append(
+                (
+                    seed,
+                    leg["regime_manifest_observed_sha256"],
+                    leg["observed_labels_sha256"],
+                    leg["indices_array_sha256"],
+                )
+            )
+            data_signatures.append(
+                (
+                    seed,
+                    est["regime_manifest_observed_sha256"],
+                    est["observed_labels_sha256"],
+                    est["indices_array_sha256"],
+                )
+            )
 
             lh = leg["history"]
             eh = est["history"]
@@ -878,13 +1187,40 @@ def run_formal_paired_audit(
             loaded[seed] = {"legacy_v2": leg, "estimator_only": est}
 
         errors.extend(seed_errors)
+        method_id_ok = not any(
+            "method_mode" in e
+            or "em_mode" in e
+            or "PiW_applied" in e
+            or "prior_calibration" in e
+            or "legacy_v2_em" in e
+            or "module_a_mode" in e
+            or "g5_mode" in e
+            or "g5_active" in e
+            or "g5_update" in e
+            or "transition_blend" in e
+            or "estimator_only" in e
+            or "module_b" in e
+            or "historical baseline" in e
+            or "em_update" in e
+            for e in seed_errors
+        )
         pairing_checks[str(seed)] = {
             "passed": len(seed_errors) == 0,
             "init_model_state_sha256": init_sha,
+            "indices_array_sha256": indices_arr_sha,
             "test_file_sha256": test_sha,
             "epoch_order_matched": ep_order_ok,
+            "method_identity_ok": method_id_ok,
             "updates_ok": updates_ok,
             "official_test_opens_ok": opens_ok,
+            "method_identities": (
+                {
+                    "legacy_v2": leg["method_identity"],
+                    "estimator_only": est["method_identity"],
+                }
+                if (leg is not None and est is not None)
+                else None
+            ),
             "errors": seed_errors,
         }
 
@@ -1016,6 +1352,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--base-root", type=Path, default=None)
     parser.add_argument("--no-require-cuda", action="store_true")
     parser.add_argument("--verify-seed42-regression", action="store_true")
+    parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--seed42-legacy-smoke-baseline", type=Path, default=None)
     parser.add_argument("--seed42-est-smoke-baseline", type=Path, default=None)
     parser.add_argument("--seed42-legacy", type=Path, default=None)
@@ -1053,6 +1390,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             verify_seed42_regression=bool(args.verify_seed42_regression),
             seed42_legacy_baseline=args.seed42_legacy_smoke_baseline,
             seed42_est_baseline=args.seed42_est_smoke_baseline,
+            write_artifacts=not bool(args.check_only),
         )
         return
 

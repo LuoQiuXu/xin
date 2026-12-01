@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Dict
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -95,6 +96,9 @@ def _make_formal_run(
     ema_overall: float,
     student_overall: float,
     tamper_epoch_hash: bool = False,
+    omit_indices_sha: bool = False,
+    tamper_indices_array: bool = False,
+    tamper_method_identity: bool = False,
 ) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     ckpt_dir = run_dir / "checkpoints"
@@ -111,6 +115,13 @@ def _make_formal_run(
                 "ema_state_sha256": f"e_{ep}",
             }
         )
+
+    pred_dir = run_dir / "train_predictions"
+    pred_dir.mkdir(exist_ok=True)
+    idx_vec = np.arange(10847, dtype=np.int64)
+    if tamper_indices_array:
+        idx_vec[0] = 99999
+    np.savez_compressed(pred_dir / "epoch_200.npz", original_train_index=idx_vec)
 
     pcc_ema = [60] * 100
     pcc_ema[99] = 0
@@ -141,26 +152,76 @@ def _make_formal_run(
     }
     _write_json(run_dir / "final_test_metrics.json", test_metrics)
 
-    is_legacy_42 = seed == 42 and method == "legacy_v2"
+    is_hist_42 = seed == 42 and method in ("legacy_v2", "estimator_only")
+    hist_head = (
+        "bc222c341463b6aaf98fe039adb98527c76cbcb8"
+        if method == "legacy_v2"
+        else "fef72e3d4c878f584d0b0ba39ef6a154f3fdfaf0"
+    )
     init_block = {
         "source": f"D:/repo/init_seed{seed}.pth",
         "file_sha256": auditor.SEED42_FILE_SHA256 if seed == 42 else f"file_{seed}",
         "model_state_sha256": init_sha,
     }
+    if method == "legacy_v2":
+        if is_hist_42:
+            hp = {"transition_blend": 0.35}
+        else:
+            hp = {
+                "transition_blend": 0.5 if tamper_method_identity else 0.35,
+                "legacy_v2_em": True,
+                "em_mode": "legacy_v2",
+                "PiW_applied": True if tamper_method_identity else False,
+                "prior_calibration_applied": False,
+                "estimator_only": False,
+                "module_a_mode": "none",
+                "prior_calibration_transition_source": "not_applied_legacy_v2",
+                "g5_mode": "off",
+            }
+    else:
+        hp = {
+            "transition_blend": 0.35,
+            "estimator_only": True,
+            "module_a_mode": "none" if tamper_method_identity else "a3_soft_nojs_continuous",
+            "prior_calibration_transition_source": "raw",
+            "module_b": "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor",
+            "prior_calibration_lambda_h": 1.0,
+            "prior_min_count": 5.0,
+            "g5_mode": "fc" if tamper_method_identity else "off",
+        }
+        if not is_hist_42:
+            hp.update(
+                {
+                    "legacy_v2_em": False,
+                    "em_mode": "controlled_v21",
+                    "PiW_applied": True,
+                    "prior_calibration_applied": True,
+                }
+            )
     prov = {
+        "git_head": hist_head if is_hist_42 else "new_commit_head",
         "regime": "cifar100n_real",
         "regime_manifest_observed_sha256": "obs_sha_fixed",
         "init": init_block,
+        "hyperparams": hp,
     }
-    if not is_legacy_42:
+    if not is_hist_42:
         prov.update(
             {
                 "seed": seed,
                 "init_model_state_sha256": init_sha,
-                "indices_sha256": "idx_sha_fixed",
                 "observed_labels_sha256": "obs_sha_fixed",
+                "method_mode": method,
+                "em_mode": "legacy_v2" if method == "legacy_v2" else "controlled_v21",
+                "PiW_applied": (False if method == "legacy_v2" else True),
+                "prior_calibration_applied": (False if method == "legacy_v2" else True),
+                "legacy_v2_em": (method == "legacy_v2"),
+                "module_a_mode": hp["module_a_mode"],
+                "g5_mode": hp["g5_mode"],
             }
         )
+        if not omit_indices_sha:
+            prov["indices_sha256"] = auditor.FIXED_INDICES_SHA256
     summary = {
         "regime": "cifar100n_real",
         "epochs_completed": 200,
@@ -171,11 +232,17 @@ def _make_formal_run(
         "checkpoints": checkpoints,
         "test_summary": test_metrics,
     }
-    if not is_legacy_42:
+    if not is_hist_42:
         summary["seed"] = seed
         summary["init_model_state_sha256"] = init_sha
-        summary["indices_sha256"] = "idx_sha_fixed"
+        if not omit_indices_sha:
+            summary["indices_sha256"] = auditor.FIXED_INDICES_SHA256
         summary["observed_labels_sha256"] = "obs_sha_fixed"
+        summary["method_mode"] = method
+        summary["em_mode"] = prov["em_mode"]
+        summary["PiW_applied"] = prov["PiW_applied"]
+        summary["prior_calibration_applied"] = prov["prior_calibration_applied"]
+        summary["legacy_v2_em"] = prov["legacy_v2_em"]
     _write_json(run_dir / "run_summary.json", summary)
 
     with (run_dir / "history.jsonl").open("w", encoding="utf-8") as hf:
@@ -183,17 +250,49 @@ def _make_formal_run(
             s_hash = f"order_{seed}_{ep_idx}"
             if tamper_epoch_hash and ep_idx == 77:
                 s_hash = "TAMPERED_ORDER"
-            hf.write(
-                json.dumps(
-                    {
-                        "epoch": ep_idx + 1,
-                        "epoch_index": ep_idx,
-                        "epoch_seed": seed * 100000 + ep_idx,
-                        "sample_order_sha256": s_hash,
+            em_obj = None
+            if ep_idx == 194:
+                if method == "legacy_v2":
+                    em_obj = (
+                        {"epoch": 195}
+                        if is_hist_42
+                        else {
+                            "epoch": 195,
+                            "em_mode": "legacy_v2",
+                            "piw_applied": False,
+                            "calibration_applied": False,
+                            "calibration_transition_source": "not_applied_legacy_v2",
+                            "module_a": None,
+                            "g5_update": None,
+                        }
+                    )
+                else:
+                    em_obj = {
+                        "epoch": 195,
+                        "prior_calibration": {"applied": True},
+                        "calibration_transition_source": "raw",
+                        "module_a": {"mode": "a3_soft_nojs_continuous", "d_js_enabled": False},
+                        "g5_update": None,
                     }
-                )
-                + "\n"
-            )
+                    if not is_hist_42:
+                        em_obj.update(
+                            {
+                                "em_mode": "controlled_v21",
+                                "piw_applied": True,
+                                "calibration_applied": True,
+                            }
+                        )
+            row_obj = {
+                "epoch": ep_idx + 1,
+                "epoch_index": ep_idx,
+                "epoch_seed": seed * 100000 + ep_idx,
+                "sample_order_sha256": s_hash,
+                "em_update": em_obj,
+            }
+            if not is_hist_42:
+                row_obj["g5_mode"] = hp["g5_mode"]
+                row_obj["g5_active"] = False
+            hf.write(json.dumps(row_obj) + "\n")
 
     _write_json(
         run_dir / "online_em_truth_audit.json",
@@ -277,6 +376,13 @@ def test_smoke_pairing_audit_passes_and_detects_mismatch(tmp_path: Path) -> None
                 _make_smoke_receipt(s, m, isha),
             )
     summary = auditor.run_smoke_pairing_audit(
+        smoke_root=smoke_root, verify_seed42_regression=False, write_artifacts=False
+    )
+    assert summary["status"] == "PASSED"
+    assert not (smoke_root / "smoke_pairing_audit.json").exists()
+    assert not (smoke_root / "SMOKE_PAIRING_REPORT.md").exists()
+
+    summary = auditor.run_smoke_pairing_audit(
         smoke_root=smoke_root, verify_seed42_regression=False
     )
     assert summary["status"] == "PASSED"
@@ -358,3 +464,62 @@ def test_formal_paired_audit_stats_and_refuses_mismatched_hashes(tmp_path: Path)
     bad_summary = json.loads((out_bad / "paired_seed_summary.json").read_text(encoding="utf-8"))
     assert bad_summary["status"] == "PAIRING_FAILED"
     assert bad_summary["aggregated_across_seeds"] is None
+
+    # Restore valid seed44 estimator_only, then verify missing indices_sha256 fails closed.
+    _make_formal_run(
+        run_dirs[44]["estimator_only"],
+        44,
+        "estimator_only",
+        init_map[44],
+        ema_overall=43.40,
+        student_overall=43.10,
+    )
+    _make_formal_run(
+        run_dirs[43]["legacy_v2"],
+        43,
+        "legacy_v2",
+        init_map[43],
+        ema_overall=41.00,
+        student_overall=41.20,
+        omit_indices_sha=True,
+    )
+    with pytest.raises(RuntimeError, match="refused to aggregate"):
+        auditor.run_formal_paired_audit(run_dirs=run_dirs, output_dir=tmp_path / "audit_missing_idx")
+    miss_idx_summary = json.loads(
+        (tmp_path / "audit_missing_idx" / "paired_seed_summary.json").read_text(encoding="utf-8")
+    )
+    assert any("indices_sha256" in e for e in miss_idx_summary["errors"])
+
+    # Verify tampered train_predictions index array mismatches across seeds and fails closed.
+    _make_formal_run(
+        run_dirs[43]["legacy_v2"],
+        43,
+        "legacy_v2",
+        init_map[43],
+        ema_overall=41.00,
+        student_overall=41.20,
+        tamper_indices_array=True,
+    )
+    with pytest.raises(RuntimeError, match="refused to aggregate"):
+        auditor.run_formal_paired_audit(run_dirs=run_dirs, output_dir=tmp_path / "audit_bad_idx_arr")
+    bad_arr_summary = json.loads(
+        (tmp_path / "audit_bad_idx_arr" / "paired_seed_summary.json").read_text(encoding="utf-8")
+    )
+    assert any("indices_array_sha256" in e for e in bad_arr_summary["errors"])
+
+    # Verify method identity tampering (e.g. Legacy with PiW/alpha!=0.35 or Est with G5) fails closed.
+    _make_formal_run(
+        run_dirs[43]["legacy_v2"],
+        43,
+        "legacy_v2",
+        init_map[43],
+        ema_overall=41.00,
+        student_overall=41.20,
+        tamper_method_identity=True,
+    )
+    with pytest.raises(RuntimeError, match="refused to aggregate"):
+        auditor.run_formal_paired_audit(run_dirs=run_dirs, output_dir=tmp_path / "audit_bad_method")
+    bad_method_summary = json.loads(
+        (tmp_path / "audit_bad_method" / "paired_seed_summary.json").read_text(encoding="utf-8")
+    )
+    assert bad_method_summary["pairing_checks"]["43"]["method_identity_ok"] is False
