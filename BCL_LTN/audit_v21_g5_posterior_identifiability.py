@@ -4,11 +4,17 @@ Tests whether G5's poor Clean_Few vs Noisy_Few_to_Medium separation on
 CIFAR-100N Real is driven by transition estimation (T), clean prior estimation
 (pi), joint T/pi coupling, or the underlying EMA visual posterior (p_bal) itself.
 
-Evaluates four factorial conditions across Ep160, Ep180, Ep200 checkpoints:
-    E/E : (pi_hat,    T_hat)
-    E/O : (pi_hat,    T_oracle)
-    O/E : (pi_oracle, T_hat)
-    O/O : (pi_oracle, T_oracle)
+Evaluates the primary empirical-Oracle factorial conditions alongside direct raw
+visual scoring s_i = p_bal(y_obs_i | x_i) and Jeffreys (alpha=0.5) smoothing
+sensitivity controls across Ep160, Ep180, Ep200 checkpoints:
+    E/E              : (pi_hat,      T_hat)
+    E/O_emp          : (pi_hat,      T_emp)          [unsmoothed true_transition.npy]
+    O/E_emp          : (pi_emp,      T_hat)
+    O/O_emp          : (pi_emp,      T_emp)          [empirical TRAIN oracle counterfactual]
+    p_bal_obs        : s_i = p_bal(y_obs_i | x_i)    [direct visual posterior score]
+    E/O_jeffreys_0_5 : (pi_hat,      T_jeffreys_0_5) [smoothing sensitivity control]
+    O/E_jeffreys_0_5 : (pi_jeff_0_5, T_hat)          [smoothing sensitivity control]
+    O/O_jeffreys_0_5 : (pi_jeff_0_5, T_jeffreys_0_5) [smoothing sensitivity control]
 
 Strictly offline: never modifies training code, launches training, constructs
 candidates from truth, or accesses official CIFAR-100 TEST.
@@ -82,7 +88,14 @@ CHECKPOINT_SPECS: Dict[int, Dict[str, str]] = {
     },
 }
 AUDIT_EPOCHS = (160, 180, 200)
-CONDITION_ORDER = ("E/E", "E/O", "O/E", "O/O")
+EMPIRICAL_COUNTERFACTUALS = ("E/O_emp", "O/E_emp", "O/O_emp")
+JEFFREYS_SENSITIVITY_CONTROLS = ("E/O_jeffreys_0_5", "O/E_jeffreys_0_5", "O/O_jeffreys_0_5")
+CONDITION_ORDER = (
+    "E/E",
+    *EMPIRICAL_COUNTERFACTUALS,
+    "p_bal_obs",
+    *JEFFREYS_SENSITIVITY_CONTROLS,
+)
 SUBSET_ORDER = (
     "Clean_Few",
     "Clean_Medium",
@@ -197,6 +210,27 @@ def compute_posterior_counterfactual(
     }
 
 
+@torch.no_grad()
+def extract_raw_visual_observed_score(
+    p_bal: torch.Tensor,
+    observed_labels: torch.Tensor,
+) -> np.ndarray:
+    """Extract raw EMA visual probability s_i = p_bal(y_obs_i | x_i) without (pi, T) Bayes."""
+    if not isinstance(p_bal, torch.Tensor) or not isinstance(observed_labels, torch.Tensor):
+        raise TypeError("p_bal and observed_labels must be torch.Tensor objects")
+    probs = p_bal.detach().to(device="cpu", dtype=torch.float64)
+    obs = observed_labels.detach().to(device="cpu", dtype=torch.long)
+    if probs.ndim != 2 or probs.shape[0] == 0 or probs.shape[1] < 2:
+        raise ValueError("p_bal must have shape [N, K] with K >= 2")
+    n_samples, num_classes = probs.shape
+    if obs.shape != (n_samples,) or bool(torch.any((obs < 0) | (obs >= num_classes))):
+        raise ValueError("observed_labels shape or class index out of range")
+    if not bool(torch.isfinite(probs).all()) or bool(torch.any(probs < 0.0)):
+        raise ValueError("p_bal must be finite and non-negative")
+    row_ids = torch.arange(n_samples, dtype=torch.long)
+    return probs[row_ids, obs].numpy().astype(np.float64, copy=True)
+
+
 def build_oracle_prior_and_transition(
     clean_labels: np.ndarray,
     observed_labels: np.ndarray,
@@ -249,7 +283,13 @@ def build_oracle_prior_and_transition(
     }
 
 
-def _summarize_subset(r_values: np.ndarray, mask: np.ndarray, w_min: float = 0.25) -> Dict[str, object]:
+def _summarize_subset(
+    r_values: np.ndarray,
+    mask: np.ndarray,
+    w_min: float = 0.25,
+    *,
+    include_gate: bool = True,
+) -> Dict[str, object]:
     cnt = int(mask.sum())
     if cnt == 0:
         return {
@@ -272,7 +312,7 @@ def _summarize_subset(r_values: np.ndarray, mask: np.ndarray, w_min: float = 0.2
         "q90_r": float(np.quantile(vals, 0.90)),
         "r_lt_02_pct": float(100.0 * (vals < 0.2).mean()),
         "r_lt_05_pct": float(100.0 * (vals < 0.5).mean()),
-        "mean_g": float(g_vals.mean()),
+        "mean_g": float(g_vals.mean()) if include_gate else None,
     }
 
 
@@ -408,6 +448,8 @@ def evaluate_condition_diagnostics(
     observed_groups: np.ndarray,
     *,
     w_min: float = 0.25,
+    include_gate: bool = True,
+    score_semantics: str = "posterior r_i = gamma_i(y_obs)",
     bootstrap_seed: int = 42,
     bootstrap_replicates: int = 1000,
 ) -> Dict[str, object]:
@@ -425,7 +467,7 @@ def evaluate_condition_diagnostics(
         "Noisy_Few_to_Medium": noisy & (clean_groups == "Few") & (observed_groups == "Medium"),
     }
     subsets = {
-        name: _summarize_subset(r_values, masks[name], w_min=w_min)
+        name: _summarize_subset(r_values, masks[name], w_min=w_min, include_gate=include_gate)
         for name in (*SUBSET_ORDER, *CONTEXT_SUBSETS)
     }
 
@@ -458,6 +500,7 @@ def evaluate_condition_diagnostics(
     }
     return {
         "condition": condition,
+        "score_semantics": score_semantics,
         "subsets": subsets,
         "overall_discrimination": overall,
         "pairwise_discrimination": pairwise,
@@ -556,9 +599,10 @@ def compute_noisy_few_to_medium_decomposition(
     nfm_mask: np.ndarray,
     pi_hat: np.ndarray,
     t_hat: np.ndarray,
-    pi_oracle: np.ndarray,
-    t_oracle: np.ndarray,
+    pi_emp: np.ndarray,
     t_emp: np.ndarray,
+    pi_jeffreys: np.ndarray,
+    t_jeffreys: np.ndarray,
     r_by_cond: Dict[str, np.ndarray],
     p_clean_by_cond: Dict[str, np.ndarray],
 ) -> Dict[str, object]:
@@ -572,31 +616,30 @@ def compute_noisy_few_to_medium_decomposition(
     pbal_obs = p_bal[idx, y_obs]
     pclean_ee_true = p_clean_by_cond["E/E"][idx, c_true]
     pclean_ee_obs = p_clean_by_cond["E/E"][idx, y_obs]
-    pclean_oe_true = p_clean_by_cond["O/E"][idx, c_true]
-    pclean_oe_obs = p_clean_by_cond["O/E"][idx, y_obs]
+    pclean_oe_emp_true = p_clean_by_cond["O/E_emp"][idx, c_true]
+    pclean_oe_emp_obs = p_clean_by_cond["O/E_emp"][idx, y_obs]
 
     t_hat_c_y = t_hat[c_true, y_obs]
     t_hat_y_y = t_hat[y_obs, y_obs]
-    t_ora_c_y = t_oracle[c_true, y_obs]
-    t_ora_y_y = t_oracle[y_obs, y_obs]
     t_emp_c_y = t_emp[c_true, y_obs]
     t_emp_y_y = t_emp[y_obs, y_obs]
+    t_jef_c_y = t_jeffreys[c_true, y_obs]
+    t_jef_y_y = t_jeffreys[y_obs, y_obs]
 
     log_vis = np.log((pbal_obs + eps) / (pbal_true + eps))
     log_pi_hat = np.log((pi_hat[y_obs] + eps) / (pi_hat[c_true] + eps))
-    log_pi_ora = np.log((pi_oracle[y_obs] + eps) / (pi_oracle[c_true] + eps))
+    log_pi_emp = np.log((pi_emp[y_obs] + eps) / (pi_emp[c_true] + eps))
+    log_pi_jef = np.log((pi_jeffreys[y_obs] + eps) / (pi_jeffreys[c_true] + eps))
     log_t_hat = np.log((t_hat_y_y + eps) / (t_hat_c_y + eps))
-    log_t_ora = np.log((t_ora_y_y + eps) / (t_ora_c_y + eps))
+    log_t_emp = np.log((t_emp_y_y + eps) / (t_emp_c_y + eps))
+    log_t_jef = np.log((t_jef_y_y + eps) / (t_jef_c_y + eps))
 
     r_ee = r_by_cond["E/E"][idx]
-    r_eo = r_by_cond["E/O"][idx]
-    r_oe = r_by_cond["O/E"][idx]
-    r_oo = r_by_cond["O/O"][idx]
-
-    # Visual posterior dominance summary for E/O vs E/E:
-    pct_pbal_obs_gt_true = float(100.0 * (pbal_obs > pbal_true).mean())
-    pct_pclean_hat_obs_gt_true = float(100.0 * (pclean_ee_obs > pclean_ee_true).mean())
-    pct_r_eo_stays_ge_05 = float(100.0 * (r_eo >= 0.5).mean())
+    r_eo_emp = r_by_cond["E/O_emp"][idx]
+    r_oe_emp = r_by_cond["O/E_emp"][idx]
+    r_oo_emp = r_by_cond["O/O_emp"][idx]
+    r_eo_jef = r_by_cond["E/O_jeffreys_0_5"][idx]
+    r_oo_jef = r_by_cond["O/O_jeffreys_0_5"][idx]
 
     return {
         "count": int(idx.size),
@@ -612,16 +655,16 @@ def compute_noisy_few_to_medium_decomposition(
             "q10": float(np.quantile(pbal_obs, 0.10)),
             "q90": float(np.quantile(pbal_obs, 0.90)),
         },
-        "pct_p_bal_observed_gt_clean_truth": pct_pbal_obs_gt_true,
+        "pct_p_bal_observed_gt_clean_truth": float(100.0 * (pbal_obs > pbal_true).mean()),
         "p_clean_estimated_prior": {
             "mean_on_clean_truth": float(pclean_ee_true.mean()),
             "mean_on_observed": float(pclean_ee_obs.mean()),
-            "pct_observed_gt_clean_truth": pct_pclean_hat_obs_gt_true,
+            "pct_observed_gt_clean_truth": float(100.0 * (pclean_ee_obs > pclean_ee_true).mean()),
         },
-        "p_clean_oracle_prior": {
-            "mean_on_clean_truth": float(pclean_oe_true.mean()),
-            "mean_on_observed": float(pclean_oe_obs.mean()),
-            "pct_observed_gt_clean_truth": float(100.0 * (pclean_oe_obs > pclean_oe_true).mean()),
+        "p_clean_empirical_prior": {
+            "mean_on_clean_truth": float(pclean_oe_emp_true.mean()),
+            "mean_on_observed": float(pclean_oe_emp_obs.mean()),
+            "pct_observed_gt_clean_truth": float(100.0 * (pclean_oe_emp_obs > pclean_oe_emp_true).mean()),
         },
         "likelihoods_estimated_T": {
             "mean_T_clean_to_obs": float(t_hat_c_y.mean()),
@@ -630,39 +673,124 @@ def compute_noisy_few_to_medium_decomposition(
             "mean_ratio_diag_over_offdiag": float((t_hat_y_y / np.maximum(t_hat_c_y, eps)).mean()),
             "median_ratio_diag_over_offdiag": float(np.median(t_hat_y_y / np.maximum(t_hat_c_y, eps))),
         },
-        "likelihoods_oracle_T_jeffreys_0_5": {
-            "mean_T_clean_to_obs": float(t_ora_c_y.mean()),
-            "median_T_clean_to_obs": float(np.median(t_ora_c_y)),
-            "mean_T_obs_diag": float(t_ora_y_y.mean()),
-            "mean_ratio_diag_over_offdiag": float((t_ora_y_y / np.maximum(t_ora_c_y, eps)).mean()),
-            "median_ratio_diag_over_offdiag": float(np.median(t_ora_y_y / np.maximum(t_ora_c_y, eps))),
-        },
         "likelihoods_empirical_T_unsmoothed": {
             "mean_T_clean_to_obs": float(t_emp_c_y.mean()),
             "median_T_clean_to_obs": float(np.median(t_emp_c_y)),
             "mean_T_obs_diag": float(t_emp_y_y.mean()),
+            "mean_ratio_diag_over_offdiag": float((t_emp_y_y / np.maximum(t_emp_c_y, eps)).mean()),
+            "median_ratio_diag_over_offdiag": float(np.median(t_emp_y_y / np.maximum(t_emp_c_y, eps))),
+        },
+        "likelihoods_jeffreys_0_5_sensitivity": {
+            "mean_T_clean_to_obs": float(t_jef_c_y.mean()),
+            "median_T_clean_to_obs": float(np.median(t_jef_c_y)),
+            "mean_T_obs_diag": float(t_jef_y_y.mean()),
+            "mean_ratio_diag_over_offdiag": float((t_jef_y_y / np.maximum(t_jef_c_y, eps)).mean()),
+            "median_ratio_diag_over_offdiag": float(np.median(t_jef_y_y / np.maximum(t_jef_c_y, eps))),
         },
         "pairwise_log_odds_obs_over_clean_truth": {
             "mean_log_visual_p_bal": float(log_vis.mean()),
             "median_log_visual_p_bal": float(np.median(log_vis)),
             "mean_log_prior_hat": float(log_pi_hat.mean()),
-            "mean_log_prior_oracle": float(log_pi_ora.mean()),
+            "mean_log_prior_empirical": float(log_pi_emp.mean()),
+            "mean_log_prior_jeffreys_0_5": float(log_pi_jef.mean()),
             "mean_log_transition_hat": float(log_t_hat.mean()),
-            "mean_log_transition_oracle": float(log_t_ora.mean()),
+            "mean_log_transition_empirical": float(log_t_emp.mean()),
+            "mean_log_transition_jeffreys_0_5": float(log_t_jef.mean()),
             "mean_total_E_E": float((log_vis + log_pi_hat + log_t_hat).mean()),
-            "mean_total_E_O": float((log_vis + log_pi_hat + log_t_ora).mean()),
-            "mean_total_O_E": float((log_vis + log_pi_ora + log_t_hat).mean()),
-            "mean_total_O_O": float((log_vis + log_pi_ora + log_t_ora).mean()),
+            "mean_total_E_O_emp": float((log_vis + log_pi_hat + log_t_emp).mean()),
+            "mean_total_O_E_emp": float((log_vis + log_pi_emp + log_t_hat).mean()),
+            "mean_total_O_O_emp": float((log_vis + log_pi_emp + log_t_emp).mean()),
+            "mean_total_E_O_jeffreys_0_5": float((log_vis + log_pi_hat + log_t_jef).mean()),
+            "mean_total_O_O_jeffreys_0_5": float((log_vis + log_pi_jef + log_t_jef).mean()),
         },
         "r_comparison_on_51_samples": {
             "E/E_mean_r": float(r_ee.mean()),
-            "E/O_mean_r": float(r_eo.mean()),
-            "O/E_mean_r": float(r_oe.mean()),
-            "O/O_mean_r": float(r_oo.mean()),
-            "delta_E_O_minus_E_E": float((r_eo - r_ee).mean()),
-            "pct_E_O_r_ge_0_5": pct_r_eo_stays_ge_05,
+            "E/O_emp_mean_r": float(r_eo_emp.mean()),
+            "O/E_emp_mean_r": float(r_oe_emp.mean()),
+            "O/O_emp_mean_r": float(r_oo_emp.mean()),
+            "delta_E_O_emp_minus_E_E": float((r_eo_emp - r_ee).mean()),
+            "pct_E_O_emp_r_ge_0_5": float(100.0 * (r_eo_emp >= 0.5).mean()),
+            "pct_O_O_emp_r_ge_0_5": float(100.0 * (r_oo_emp >= 0.5).mean()),
+            "E/O_jeffreys_0_5_mean_r": float(r_eo_jef.mean()),
+            "O/O_jeffreys_0_5_mean_r": float(r_oo_jef.mean()),
         },
     }
+
+
+def _compare_condition_vs_ee(
+    conds: Dict[str, Dict[str, object]],
+    r_arrays: Dict[str, np.ndarray],
+    cf_mask: np.ndarray,
+    nfm_mask: np.ndarray,
+    cname: str,
+    *,
+    ee_cf_r: float,
+    ee_nfm_r: float,
+    ee_auroc: float,
+    bootstrap_seed: int,
+    bootstrap_replicates: int,
+) -> Dict[str, object]:
+    c = conds[cname]
+    c_cf_r = float(c["subsets"]["Clean_Few"]["mean_r"])
+    c_nfm_r = float(c["subsets"]["Noisy_Few_to_Medium"]["mean_r"])
+    c_auroc = float(c["pairwise_discrimination"]["Clean_Few_vs_Noisy_Few_to_Medium"]["auroc"])
+    delta_nfm = c_nfm_r - ee_nfm_r
+    delta_cf = c_cf_r - ee_cf_r
+    delta_au = c_auroc - ee_auroc
+
+    paired_boot = stratified_bootstrap_paired_auroc_diff(
+        r_arrays[cname][cf_mask],
+        r_arrays[cname][nfm_mask],
+        r_arrays["E/E"][cf_mask],
+        r_arrays["E/E"][nfm_mask],
+        seed=bootstrap_seed,
+        n_replicates=bootstrap_replicates,
+    )
+
+    pass_nfm = delta_nfm <= -0.10
+    pass_cf = delta_cf >= -0.03
+    pass_auroc = delta_au >= 0.05
+    return {
+        "clean_few_mean_r": c_cf_r,
+        "noisy_few_to_med_mean_r": c_nfm_r,
+        "pairwise_auroc_cf_vs_nfm": c_auroc,
+        "delta_clean_few_mean_r_vs_EE": delta_cf,
+        "delta_noisy_few_to_med_mean_r_vs_EE": delta_nfm,
+        "delta_pairwise_auroc_vs_EE": delta_au,
+        "paired_bootstrap_auroc_diff": paired_boot,
+        "pass_nfm_decrease_ge_0_10": pass_nfm,
+        "pass_cf_decrease_le_0_03": pass_cf,
+        "pass_auroc_increase_ge_0_05": pass_auroc,
+        "passes_pre_registered_gate": bool(pass_nfm and pass_cf and pass_auroc),
+    }
+
+
+def _classify_outcome(any_passes: Dict[str, bool], eo_key: str, oe_key: str, oo_key: str) -> Tuple[str, str, str]:
+    if any_passes[eo_key]:
+        return (
+            "A",
+            "Outcome A: Transition estimation (T) is a primary bottleneck under the pre-registered empirical Oracle gate.",
+            "Recommend ONE matched future experiment using the already offline-screened "
+            "A3_soft transition-drift treatment with G5-FC/CNW disabled (separate explicit approval required).",
+        )
+    if any_passes[oe_key]:
+        return (
+            "B",
+            "Outcome B: Clean prior estimation (pi) is a primary bottleneck under the pre-registered empirical Oracle gate.",
+            "Investigate Module B clean prior estimation before any further G5 training.",
+        )
+    if any_passes[oo_key]:
+        return (
+            "C",
+            "Outcome C: Joint T/pi coupling is required (only O/O_emp passes the pre-registered empirical Oracle gate).",
+            "Recommend ONE future joint T/pi estimator correction experiment, not a new sample-weight gate.",
+        )
+    return (
+        "D",
+        "Outcome D: Even unsmoothed empirical TRAIN Oracle (O/O_emp) fails the pre-registered separation gate; "
+        "current global T + EMA p_bal combination is insufficient for tail G5 reliability gating.",
+        "Stop the G5-FC/CNW/CC family and focus NTC-BCL v2.1 on transition/prior estimation.",
+    )
 
 
 def evaluate_pre_registered_decision(
@@ -671,9 +799,10 @@ def evaluate_pre_registered_decision(
     bootstrap_seed: int = 42,
     bootstrap_replicates: int = 1000,
 ) -> Dict[str, object]:
-    """Evaluate Section 5 pre-registered A/B/C/D decision gate without post-hoc tuning."""
+    """Evaluate Section 5 pre-registered A/B/C/D decision gate on empirical Oracle controls."""
     per_epoch: Dict[str, object] = {}
-    any_passes = {"E/O": False, "O/E": False, "O/O": False}
+    any_passes_emp = {k: False for k in EMPIRICAL_COUNTERFACTUALS}
+    any_passes_jef = {k: False for k in JEFFREYS_SENSITIVITY_CONTROLS}
 
     for ep in sorted(epochs_data):
         conds = epochs_data[ep]["conditions"]
@@ -686,88 +815,51 @@ def evaluate_pre_registered_decision(
         ee_nfm_r = float(ee["subsets"]["Noisy_Few_to_Medium"]["mean_r"])
         ee_auroc = float(ee["pairwise_discrimination"]["Clean_Few_vs_Noisy_Few_to_Medium"]["auroc"])
 
-        comp_rows = {}
-        for cname in ("E/O", "O/E", "O/O"):
-            c = conds[cname]
-            c_cf_r = float(c["subsets"]["Clean_Few"]["mean_r"])
-            c_nfm_r = float(c["subsets"]["Noisy_Few_to_Medium"]["mean_r"])
-            c_auroc = float(c["pairwise_discrimination"]["Clean_Few_vs_Noisy_Few_to_Medium"]["auroc"])
-            delta_nfm = c_nfm_r - ee_nfm_r
-            delta_cf = c_cf_r - ee_cf_r
-            delta_au = c_auroc - ee_auroc
-
-            paired_boot = stratified_bootstrap_paired_auroc_diff(
-                r_arrays[cname][cf_mask],
-                r_arrays[cname][nfm_mask],
-                r_arrays["E/E"][cf_mask],
-                r_arrays["E/E"][nfm_mask],
-                seed=bootstrap_seed,
-                n_replicates=bootstrap_replicates,
+        comp_emp = {}
+        for cname in EMPIRICAL_COUNTERFACTUALS:
+            row = _compare_condition_vs_ee(
+                conds, r_arrays, cf_mask, nfm_mask, cname,
+                ee_cf_r=ee_cf_r, ee_nfm_r=ee_nfm_r, ee_auroc=ee_auroc,
+                bootstrap_seed=bootstrap_seed, bootstrap_replicates=bootstrap_replicates,
             )
+            if row["passes_pre_registered_gate"]:
+                any_passes_emp[cname] = True
+            comp_emp[cname] = row
 
-            pass_nfm = delta_nfm <= -0.10
-            pass_cf = delta_cf >= -0.03
-            pass_auroc = delta_au >= 0.05
-            passed_all = bool(pass_nfm and pass_cf and pass_auroc)
-            if passed_all:
-                any_passes[cname] = True
-            comp_rows[cname] = {
-                "clean_few_mean_r": c_cf_r,
-                "noisy_few_to_med_mean_r": c_nfm_r,
-                "pairwise_auroc_cf_vs_nfm": c_auroc,
-                "delta_clean_few_mean_r_vs_EE": delta_cf,
-                "delta_noisy_few_to_med_mean_r_vs_EE": delta_nfm,
-                "delta_pairwise_auroc_vs_EE": delta_au,
-                "paired_bootstrap_auroc_diff": paired_boot,
-                "pass_nfm_decrease_ge_0_10": pass_nfm,
-                "pass_cf_decrease_le_0_03": pass_cf,
-                "pass_auroc_increase_ge_0_05": pass_auroc,
-                "passes_pre_registered_gate": passed_all,
-            }
+        raw_pbal_cmp = _compare_condition_vs_ee(
+            conds, r_arrays, cf_mask, nfm_mask, "p_bal_obs",
+            ee_cf_r=ee_cf_r, ee_nfm_r=ee_nfm_r, ee_auroc=ee_auroc,
+            bootstrap_seed=bootstrap_seed, bootstrap_replicates=bootstrap_replicates,
+        )
+
+        comp_jef = {}
+        for cname in JEFFREYS_SENSITIVITY_CONTROLS:
+            row = _compare_condition_vs_ee(
+                conds, r_arrays, cf_mask, nfm_mask, cname,
+                ee_cf_r=ee_cf_r, ee_nfm_r=ee_nfm_r, ee_auroc=ee_auroc,
+                bootstrap_seed=bootstrap_seed, bootstrap_replicates=bootstrap_replicates,
+            )
+            if row["passes_pre_registered_gate"]:
+                any_passes_jef[cname] = True
+            comp_jef[cname] = row
+
         per_epoch[str(ep)] = {
             "baseline_EE": {
                 "clean_few_mean_r": ee_cf_r,
                 "noisy_few_to_med_mean_r": ee_nfm_r,
                 "pairwise_auroc_cf_vs_nfm": ee_auroc,
             },
-            "comparisons_vs_EE": comp_rows,
+            "empirical_oracle_comparisons_vs_EE": comp_emp,
+            "raw_p_bal_obs_vs_EE": raw_pbal_cmp,
+            "jeffreys_0_5_sensitivity_vs_EE": comp_jef,
         }
 
-    # Determine outcome category purely from the pre-registered rules A/B/C/D:
-    if any_passes["E/O"]:
-        outcome = "A"
-        summary_label = (
-            "Outcome A: Transition estimation (T) is a primary bottleneck under the pre-registered gate."
-        )
-        recommendation = (
-            "Recommend ONE matched future experiment using the already offline-screened "
-            "A3_soft transition-drift treatment with G5-FC/CNW disabled (separate explicit approval required)."
-        )
-    elif any_passes["O/E"]:
-        outcome = "B"
-        summary_label = (
-            "Outcome B: Clean prior estimation (pi) is a primary bottleneck under the pre-registered gate."
-        )
-        recommendation = (
-            "Investigate Module B clean prior estimation before any further G5 training."
-        )
-    elif any_passes["O/O"]:
-        outcome = "C"
-        summary_label = (
-            "Outcome C: Joint T/pi coupling is required (only O/O passes the pre-registered gate)."
-        )
-        recommendation = (
-            "Recommend ONE future joint T/pi estimator correction experiment, not a new sample-weight gate."
-        )
-    else:
-        outcome = "D"
-        summary_label = (
-            "Outcome D: Even O/O (oracle pi + oracle T) fails the pre-registered separation gate; "
-            "the current EMA visual posterior p_bal is insufficient for G5 reliability gating."
-        )
-        recommendation = (
-            "Stop the G5-FC/CNW/CC family and do not invent another frequency-reweighting gate."
-        )
+    outcome, summary_label, recommendation = _classify_outcome(
+        any_passes_emp, "E/O_emp", "O/E_emp", "O/O_emp"
+    )
+    jef_outcome, _, _ = _classify_outcome(
+        any_passes_jef, "E/O_jeffreys_0_5", "O/E_jeffreys_0_5", "O/O_jeffreys_0_5"
+    )
 
     return {
         "criteria": {
@@ -775,10 +867,13 @@ def evaluate_pre_registered_decision(
             "clean_few_mean_r_delta_ge": -0.03,
             "pairwise_auroc_cf_vs_nfm_delta_ge": 0.05,
         },
+        "primary_oracle_type": "unsmoothed_empirical_train (pi_emp = n_c/N, T_emp = true_transition.npy)",
         "outcome": outcome,
         "summary": summary_label,
         "recommendation": recommendation,
-        "any_epoch_passes": any_passes,
+        "any_epoch_passes_empirical": any_passes_emp,
+        "jeffreys_0_5_sensitivity_outcome": jef_outcome,
+        "any_epoch_passes_jeffreys_0_5": any_passes_jef,
         "per_epoch": per_epoch,
     }
 
@@ -810,12 +905,13 @@ def _build_markdown(summary: Dict[str, object]) -> str:
 
     lines.extend([
         "",
-        "## 1. Pre-Registered Decision Gate Verdict (Section 5)",
+        "## 1A. Primary Decision Gate — Unsmoothed Empirical TRAIN Oracle & Raw p_bal(y_obs | x)",
         "",
+        f"- **Primary Oracle**: `{summary['decision']['primary_oracle_type']}`",
         f"- **Verdict**: **{summary['decision']['outcome']}** — {summary['decision']['summary']}",
         f"- **Recommendation**: {summary['decision']['recommendation']}",
         "",
-        "| Epoch | Compare vs E/E | Clean_Few r (delta) | Noisy Fe->Me r (delta) | Pairwise AUROC (delta [95% CI]) | Pass NFM <= -0.10 | Pass CF >= -0.03 | Pass AUROC >= +0.05 | Gate Pass |",
+        "| Epoch | Compare vs E/E | Clean_Few r/s (delta) | Noisy Fe->Me r/s (delta) | Pairwise AUROC (delta [95% CI]) | Pass NFM <= -0.10 | Pass CF >= -0.03 | Pass AUROC >= +0.05 | Gate Pass |",
         "| ---: | --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     for ep in AUDIT_EPOCHS:
@@ -825,8 +921,40 @@ def _build_markdown(summary: Dict[str, object]) -> str:
             f"| {ep} | E/E (base) | {base['clean_few_mean_r']:.4f} (+0.0000) | "
             f"{base['noisy_few_to_med_mean_r']:.4f} (+0.0000) | {base['pairwise_auroc_cf_vs_nfm']:.4f} (+0.0000) | - | - | - | - |"
         )
-        for cname in ("E/O", "O/E", "O/O"):
-            row = ep_dec["comparisons_vs_EE"][cname]
+        for cname in EMPIRICAL_COUNTERFACTUALS:
+            row = ep_dec["empirical_oracle_comparisons_vs_EE"][cname]
+            pboot = row["paired_bootstrap_auroc_diff"]
+            lines.append(
+                f"| {ep} | {cname} | {row['clean_few_mean_r']:.4f} ({row['delta_clean_few_mean_r_vs_EE']:+.4f}) | "
+                f"{row['noisy_few_to_med_mean_r']:.4f} ({row['delta_noisy_few_to_med_mean_r_vs_EE']:+.4f}) | "
+                f"{row['pairwise_auroc_cf_vs_nfm']:.4f} ({row['delta_pairwise_auroc_vs_EE']:+.4f} "
+                f"[{pboot['ci_95_low']:+.4f}, {pboot['ci_95_high']:+.4f}]) | "
+                f"{row['pass_nfm_decrease_ge_0_10']} | {row['pass_cf_decrease_le_0_03']} | "
+                f"{row['pass_auroc_increase_ge_0_05']} | **{row['passes_pre_registered_gate']}** |"
+            )
+        raw_row = ep_dec["raw_p_bal_obs_vs_EE"]
+        rboot = raw_row["paired_bootstrap_auroc_diff"]
+        lines.append(
+            f"| {ep} | p_bal_obs (raw vis) | {raw_row['clean_few_mean_r']:.4f} ({raw_row['delta_clean_few_mean_r_vs_EE']:+.4f}) | "
+            f"{raw_row['noisy_few_to_med_mean_r']:.4f} ({raw_row['delta_noisy_few_to_med_mean_r_vs_EE']:+.4f}) | "
+            f"{raw_row['pairwise_auroc_cf_vs_nfm']:.4f} ({raw_row['delta_pairwise_auroc_vs_EE']:+.4f} "
+            f"[{rboot['ci_95_low']:+.4f}, {rboot['ci_95_high']:+.4f}]) | - | - | - | baseline |"
+        )
+
+    lines.extend([
+        "",
+        "## 1B. Smoothing Sensitivity Control — Jeffreys alpha=0.5 (Not an Oracle Upper Bound)",
+        "",
+        f"- Jeffreys 0.5 Sensitivity Outcome: `{summary['decision']['jeffreys_0_5_sensitivity_outcome']}` "
+        "(adds +50.0 pseudo-counts per row across K=100 columns, distorting Few rows with n=5..19).",
+        "",
+        "| Epoch | Compare vs E/E | Clean_Few r (delta) | Noisy Fe->Me r (delta) | Pairwise AUROC (delta [95% CI]) | Pass NFM <= -0.10 | Pass CF >= -0.03 | Pass AUROC >= +0.05 | Gate Pass |",
+        "| ---: | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for ep in AUDIT_EPOCHS:
+        ep_dec = summary["decision"]["per_epoch"][str(ep)]
+        for cname in JEFFREYS_SENSITIVITY_CONTROLS:
+            row = ep_dec["jeffreys_0_5_sensitivity_vs_EE"][cname]
             pboot = row["paired_bootstrap_auroc_diff"]
             lines.append(
                 f"| {ep} | {cname} | {row['clean_few_mean_r']:.4f} ({row['delta_clean_few_mean_r_vs_EE']:+.4f}) | "
@@ -839,9 +967,9 @@ def _build_markdown(summary: Dict[str, object]) -> str:
 
     lines.extend([
         "",
-        "## 2. Subset Reliability across Epochs & Conditions (Section 4A)",
+        "## 2. Subset Reliability / Visual Score across Epochs & Conditions (Section 4A)",
         "",
-        "| Epoch | Cond | Subset (n) | Mean r | Median r | q10 / q90 | r<0.2% | r<0.5% | Mean g |",
+        "| Epoch | Cond | Subset (n) | Mean r/s | Median | q10 / q90 | <0.2% | <0.5% | Mean g |",
         "| ---: | --- | --- | ---: | ---: | --- | ---: | ---: | ---: |",
     ])
     for ep in AUDIT_EPOCHS:
@@ -898,8 +1026,8 @@ def _build_markdown(summary: Dict[str, object]) -> str:
         ee = summary["epochs"][str(ep)]["estimation_errors"]
         pooled = ee["pooled_few_to_medium_transition_mass"]
         for ref_key, ref_label, p_ref_key in (
-            ("vs_oracle_jeffreys_0_5", "Oracle(0.5)", "oracle_jeffreys_0_5"),
-            ("vs_empirical_unsmoothed", "Empirical", "empirical_unsmoothed"),
+            ("vs_empirical_unsmoothed", "Empirical(true_transition)", "empirical_unsmoothed"),
+            ("vs_oracle_jeffreys_0_5", "Jeffreys(0.5 sensitivity)", "oracle_jeffreys_0_5"),
         ):
             m = ee[ref_key]
             gd = m["T_group_diag_mae"]
@@ -916,21 +1044,24 @@ def _build_markdown(summary: Dict[str, object]) -> str:
         "",
         "## 5. Noisy Few->Medium (n=51) Posterior & Log-Odds Decomposition (Section 4D)",
         "",
-        "| Epoch | p_bal clean / obs | % p_bal obs > clean | T_hat(c*,y) / T_ora(c*,y) | T_hat(y,y) / T_ora(y,y) | Log-odds vis / pi_hat / T_hat / T_ora | r: E/E -> E/O (delta) | % E/O r>=0.5 |",
+        "| Epoch | p_bal clean / obs | % p_bal obs > clean | T_hat / T_emp / T_jef (c*,y) | T_hat / T_emp / T_jef (y,y) | Log-odds vis / pi_emp / T_hat / T_emp | r: E/E -> E/O_emp -> O/O_emp | % O/O_emp r>=0.5 |",
         "| ---: | --- | ---: | --- | --- | --- | --- | ---: |",
     ])
     for ep in AUDIT_EPOCHS:
         dec = summary["epochs"][str(ep)]["noisy_few_to_medium_decomposition"]
         lo = dec["pairwise_log_odds_obs_over_clean_truth"]
         rc = dec["r_comparison_on_51_samples"]
+        le = dec["likelihoods_estimated_T"]
+        lm = dec["likelihoods_empirical_T_unsmoothed"]
+        lj = dec["likelihoods_jeffreys_0_5_sensitivity"]
         lines.append(
             f"| {ep} | {dec['p_bal_on_clean_truth']['mean']:.4f} / {dec['p_bal_on_observed']['mean']:.4f} | "
             f"{dec['pct_p_bal_observed_gt_clean_truth']:.2f}% | "
-            f"{dec['likelihoods_estimated_T']['mean_T_clean_to_obs']:.4f} / {dec['likelihoods_oracle_T_jeffreys_0_5']['mean_T_clean_to_obs']:.4f} | "
-            f"{dec['likelihoods_estimated_T']['mean_T_obs_diag']:.4f} / {dec['likelihoods_oracle_T_jeffreys_0_5']['mean_T_obs_diag']:.4f} | "
-            f"{lo['mean_log_visual_p_bal']:+.3f} / {lo['mean_log_prior_hat']:+.3f} / {lo['mean_log_transition_hat']:+.3f} / {lo['mean_log_transition_oracle']:+.3f} | "
-            f"{rc['E/E_mean_r']:.4f} -> {rc['E/O_mean_r']:.4f} ({rc['delta_E_O_minus_E_E']:+.4f}) | "
-            f"{rc['pct_E_O_r_ge_0_5']:.2f}% |"
+            f"{le['mean_T_clean_to_obs']:.4f} / {lm['mean_T_clean_to_obs']:.4f} / {lj['mean_T_clean_to_obs']:.4f} | "
+            f"{le['mean_T_obs_diag']:.4f} / {lm['mean_T_obs_diag']:.4f} / {lj['mean_T_obs_diag']:.4f} | "
+            f"{lo['mean_log_visual_p_bal']:+.3f} / {lo['mean_log_prior_empirical']:+.3f} / {lo['mean_log_transition_hat']:+.3f} / {lo['mean_log_transition_empirical']:+.3f} | "
+            f"{rc['E/E_mean_r']:.4f} -> {rc['E/O_emp_mean_r']:.4f} -> {rc['O/O_emp_mean_r']:.4f} | "
+            f"{rc['pct_O_O_emp_r_ge_0_5']:.2f}% |"
         )
 
     lines.extend([
@@ -957,7 +1088,9 @@ def _build_markdown(summary: Dict[str, object]) -> str:
         "",
         "## 7. Guardrails",
         "",
-        "- `T_oracle` and `pi_oracle` are strictly post-hoc diagnostic counterfactuals derived from sealed TRAIN truth after freezing all `E/E` outputs.",
+        "- Primary counterfactuals `E/O_emp`, `O/E_emp`, and `O/O_emp` use unsmoothed empirical TRAIN truth `pi_emp = n_c / N` and verified `true_transition.npy`, constructed strictly after freezing all `E/E` posteriors.",
+        "- `E/O_jeffreys_0_5`, `O/E_jeffreys_0_5`, and `O/O_jeffreys_0_5` are retained solely as smoothing sensitivity controls (not Oracle upper bounds).",
+        "- `p_bal_obs` evaluates raw EMA visual probability `s_i = p_bal(y_obs_i | x_i)` without `(pi, T)` Bayesian recombination.",
         "- No training parameter, prior/transition estimator, or checkpoint was altered, and official TEST was never opened.",
     ])
     return "\n".join(lines) + "\n"
@@ -1086,8 +1219,10 @@ def run_audit(
     if not np.allclose(oracle["t_empirical"], true_t_saved, atol=1e-12, rtol=0.0):
         raise RuntimeError("Constructed empirical T[clean, observed] disagrees with verified true_transition.npy")
 
-    pi_oracle_t = torch.from_numpy(oracle["pi_oracle"])
-    t_oracle_t = torch.from_numpy(oracle["t_oracle"])
+    pi_emp_t = torch.from_numpy(oracle["pi_empirical"])
+    t_emp_t = torch.from_numpy(true_t_saved)
+    pi_jef_t = torch.from_numpy(oracle["pi_oracle"])
+    t_jef_t = torch.from_numpy(oracle["t_oracle"])
 
     clean_counts = oracle["empirical_clean_counts"]
     class_groups = group_class_ids(clean_counts)
@@ -1111,29 +1246,51 @@ def run_audit(
 
         cond_posts = {
             "E/E": st["E/E"],
-            "E/O": compute_posterior_counterfactual(p_bal_t, observed_t, pi_hat_t, t_oracle_t, w_min=0.25, eps=1e-12),
-            "O/E": compute_posterior_counterfactual(p_bal_t, observed_t, pi_oracle_t, t_hat_t, w_min=0.25, eps=1e-12),
-            "O/O": compute_posterior_counterfactual(p_bal_t, observed_t, pi_oracle_t, t_oracle_t, w_min=0.25, eps=1e-12),
+            "E/O_emp": compute_posterior_counterfactual(p_bal_t, observed_t, pi_hat_t, t_emp_t, w_min=0.25, eps=1e-12),
+            "O/E_emp": compute_posterior_counterfactual(p_bal_t, observed_t, pi_emp_t, t_hat_t, w_min=0.25, eps=1e-12),
+            "O/O_emp": compute_posterior_counterfactual(p_bal_t, observed_t, pi_emp_t, t_emp_t, w_min=0.25, eps=1e-12),
+            "E/O_jeffreys_0_5": compute_posterior_counterfactual(p_bal_t, observed_t, pi_hat_t, t_jef_t, w_min=0.25, eps=1e-12),
+            "O/E_jeffreys_0_5": compute_posterior_counterfactual(p_bal_t, observed_t, pi_jef_t, t_hat_t, w_min=0.25, eps=1e-12),
+            "O/O_jeffreys_0_5": compute_posterior_counterfactual(p_bal_t, observed_t, pi_jef_t, t_jef_t, w_min=0.25, eps=1e-12),
         }
+        p_bal_obs_np = extract_raw_visual_observed_score(p_bal_t, observed_t)
 
         cond_diags: Dict[str, object] = {}
         r_arrays: Dict[str, np.ndarray] = {}
         p_clean_arrays: Dict[str, np.ndarray] = {}
         for cname in CONDITION_ORDER:
-            r_np = cond_posts[cname]["r"].cpu().numpy().astype(np.float64)
-            pc_np = cond_posts[cname]["p_clean"].cpu().numpy().astype(np.float64)
-            r_arrays[cname] = r_np
-            p_clean_arrays[cname] = pc_np
-            cond_diags[cname] = evaluate_condition_diagnostics(
-                cname,
-                r_np,
-                noisy,
-                clean_groups,
-                observed_groups,
-                w_min=0.25,
-                bootstrap_seed=bootstrap_seed,
-                bootstrap_replicates=bootstrap_replicates,
-            )
+            if cname == "p_bal_obs":
+                r_np = p_bal_obs_np
+                r_arrays[cname] = r_np
+                cond_diags[cname] = evaluate_condition_diagnostics(
+                    cname,
+                    r_np,
+                    noisy,
+                    clean_groups,
+                    observed_groups,
+                    w_min=0.25,
+                    include_gate=False,
+                    score_semantics="raw visual probability s_i = p_bal(y_obs_i | x_i)",
+                    bootstrap_seed=bootstrap_seed,
+                    bootstrap_replicates=bootstrap_replicates,
+                )
+            else:
+                r_np = cond_posts[cname]["r"].cpu().numpy().astype(np.float64)
+                pc_np = cond_posts[cname]["p_clean"].cpu().numpy().astype(np.float64)
+                r_arrays[cname] = r_np
+                p_clean_arrays[cname] = pc_np
+                cond_diags[cname] = evaluate_condition_diagnostics(
+                    cname,
+                    r_np,
+                    noisy,
+                    clean_groups,
+                    observed_groups,
+                    w_min=0.25,
+                    include_gate=True,
+                    score_semantics="posterior r_i = gamma_i(y_obs)",
+                    bootstrap_seed=bootstrap_seed,
+                    bootstrap_replicates=bootstrap_replicates,
+                )
 
         est_errors = compute_estimation_error_diagnostics(
             st["pi_hat_np"], st["t_hat_np"], oracle, class_groups
@@ -1145,9 +1302,10 @@ def run_audit(
             nfm_mask,
             st["pi_hat_np"],
             st["t_hat_np"],
+            oracle["pi_empirical"],
+            true_t_saved,
             oracle["pi_oracle"],
             oracle["t_oracle"],
-            oracle["t_empirical"],
             r_arrays,
             p_clean_arrays,
         )
@@ -1185,6 +1343,8 @@ def run_audit(
         "no_training_code_modified": True,
         "checkpoints": ckpt_provenance,
         "oracle_construction": {
+            "primary_empirical_oracle": "unsmoothed pi_emp = n_c / N and T_emp = true_transition.npy (verified SHA256)",
+            "sensitivity_control": "Jeffreys smoothing alpha=0.5 retained strictly as smoothing sensitivity control",
             "jeffreys_smoothing": 0.5,
             "num_classes": K,
             "num_samples": N,

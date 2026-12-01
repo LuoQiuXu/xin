@@ -262,9 +262,39 @@ def test_inputs_not_mutated():
 
 
 def test_pre_registered_decision_gate_outcomes_a_b_c_d():
-    def make_epoch_payload(cf_map, nfm_map, auroc_map):
+    def make_epoch_payload(emp_cf, emp_nfm, emp_auroc, jef_fails=True):
         cf_mask = np.array([True, True, False, False], dtype=bool)
         nfm_mask = np.array([False, False, True, True], dtype=bool)
+        cf_map = {
+            "E/E": emp_cf["E/E"],
+            "E/O_emp": emp_cf["E/O_emp"],
+            "O/E_emp": emp_cf["O/E_emp"],
+            "O/O_emp": emp_cf["O/O_emp"],
+            "p_bal_obs": 0.45,
+            "E/O_jeffreys_0_5": 0.50 if jef_fails else emp_cf["E/O_emp"],
+            "O/E_jeffreys_0_5": 0.60 if jef_fails else emp_cf["O/E_emp"],
+            "O/O_jeffreys_0_5": 0.44 if jef_fails else emp_cf["O/O_emp"],
+        }
+        nfm_map = {
+            "E/E": emp_nfm["E/E"],
+            "E/O_emp": emp_nfm["E/O_emp"],
+            "O/E_emp": emp_nfm["O/E_emp"],
+            "O/O_emp": emp_nfm["O/O_emp"],
+            "p_bal_obs": 0.30,
+            "E/O_jeffreys_0_5": 0.45,
+            "O/E_jeffreys_0_5": 0.55,
+            "O/O_jeffreys_0_5": 0.42,
+        }
+        auroc_map = {
+            "E/E": emp_auroc["E/E"],
+            "E/O_emp": emp_auroc["E/O_emp"],
+            "O/E_emp": emp_auroc["O/E_emp"],
+            "O/O_emp": emp_auroc["O/O_emp"],
+            "p_bal_obs": 0.58,
+            "E/O_jeffreys_0_5": 0.55 if jef_fails else emp_auroc["E/O_emp"],
+            "O/E_jeffreys_0_5": 0.58 if jef_fails else emp_auroc["O/E_emp"],
+            "O/O_jeffreys_0_5": 0.53 if jef_fails else emp_auroc["O/O_emp"],
+        }
         conds = {}
         r_arrays = {}
         for cname in mod.CONDITION_ORDER:
@@ -288,43 +318,78 @@ def test_pre_registered_decision_gate_outcomes_a_b_c_d():
             "_nfm_mask": nfm_mask,
         }
 
-    base_cf = {"E/E": 0.71, "E/O": 0.70, "O/E": 0.65, "O/O": 0.72}
-    # Outcome A: E/O drops NFM by >=0.10, preserves CF >=-0.03, and raises AUROC >=+0.05
+    # Outcome A: empirical E/O_emp passes even when Jeffreys sensitivity control fails
     out_a = mod.evaluate_pre_registered_decision(
         {
             160: make_epoch_payload(
-                base_cf,
-                {"E/E": 0.57, "E/O": 0.40, "O/E": 0.56, "O/O": 0.42},
-                {"E/E": 0.62, "E/O": 0.70, "O/E": 0.63, "O/O": 0.72},
+                {"E/E": 0.71, "E/O_emp": 0.70, "O/E_emp": 0.65, "O/O_emp": 0.72},
+                {"E/E": 0.57, "E/O_emp": 0.40, "O/E_emp": 0.56, "O/O_emp": 0.42},
+                {"E/E": 0.62, "E/O_emp": 0.70, "O/E_emp": 0.63, "O/O_emp": 0.72},
+                jef_fails=True,
             )
         },
         bootstrap_replicates=50,
     )
     assert out_a["outcome"] == "A"
+    assert out_a["jeffreys_0_5_sensitivity_outcome"] == "D"
 
-    # Outcome C: only O/O passes
+    # Outcome C: only O/O_emp passes
     out_c = mod.evaluate_pre_registered_decision(
         {
             160: make_epoch_payload(
-                {"E/E": 0.71, "E/O": 0.70, "O/E": 0.71, "O/O": 0.70},
-                {"E/E": 0.57, "E/O": 0.52, "O/E": 0.54, "O/O": 0.42},
-                {"E/E": 0.62, "E/O": 0.64, "O/E": 0.63, "O/O": 0.70},
+                {"E/E": 0.71, "E/O_emp": 0.70, "O/E_emp": 0.71, "O/O_emp": 0.70},
+                {"E/E": 0.57, "E/O_emp": 0.52, "O/E_emp": 0.54, "O/O_emp": 0.42},
+                {"E/E": 0.62, "E/O_emp": 0.64, "O/E_emp": 0.63, "O/O_emp": 0.70},
             )
         },
         bootstrap_replicates=50,
     )
     assert out_c["outcome"] == "C"
 
-    # Outcome D: even O/O fails
+    # Outcome D: even O/O_emp fails
     out_d = mod.evaluate_pre_registered_decision(
         {
             160: make_epoch_payload(
-                {"E/E": 0.71, "E/O": 0.70, "O/E": 0.71, "O/O": 0.70},
-                {"E/E": 0.57, "E/O": 0.54, "O/E": 0.55, "O/O": 0.52},
-                {"E/E": 0.62, "E/O": 0.63, "O/E": 0.63, "O/O": 0.64},
+                {"E/E": 0.71, "E/O_emp": 0.70, "O/E_emp": 0.71, "O/O_emp": 0.70},
+                {"E/E": 0.57, "E/O_emp": 0.54, "O/E_emp": 0.55, "O/O_emp": 0.52},
+                {"E/E": 0.62, "E/O_emp": 0.63, "O/E_emp": 0.63, "O/O_emp": 0.64},
             )
         },
         bootstrap_replicates=50,
     )
     assert out_d["outcome"] == "D"
+
+
+def test_raw_p_bal_obs_and_unsmoothed_empirical_sparse_zeros_stay_finite():
+    p_bal = torch.tensor(
+        [
+            [0.80, 0.15, 0.05],
+            [0.10, 0.70, 0.20],
+            [0.30, 0.50, 0.20],
+        ],
+        dtype=torch.float64,
+    )
+    obs = torch.tensor([0, 2, 1], dtype=torch.long)
+    raw_scores = mod.extract_raw_visual_observed_score(p_bal, obs)
+    assert np.allclose(raw_scores, [0.80, 0.20, 0.50], atol=1e-12)
+
+    # Sparse unsmoothed empirical T_emp where class 1 has zero diagonal (1->2)
+    # and zero mass on obs=1 for classes {1, 2}.
+    clean_all = np.array([0, 0, 1, 2], dtype=np.int64)
+    obs_all = np.array([0, 1, 2, 2], dtype=np.int64)
+    built_all = mod.build_oracle_prior_and_transition(clean_all, obs_all, num_classes=3, smoothing=0.5)
+    t_emp_all = torch.from_numpy(built_all["t_empirical"])
+    pi_emp_all = torch.from_numpy(built_all["pi_empirical"])
+    assert float(t_emp_all[1, 1]) == 0.0
+    assert float(t_emp_all[0, 1]) == pytest.approx(0.5)
+
+    p4 = torch.cat([p_bal, torch.tensor([[0.10, 0.10, 0.80]], dtype=torch.float64)], dim=0)
+    obs4 = torch.tensor(obs_all, dtype=torch.long)
+    out = mod.compute_posterior_counterfactual(p4, obs4, pi_emp_all, t_emp_all)
+    assert bool(torch.isfinite(out["r"]).all())
+    assert bool(torch.isfinite(out["gamma"]).all())
+    # Sample 1 has obs=1 while T_emp_all[1, 1] == 0 -> posterior r[1] == 0.0 cleanly
+    assert float(out["r"][1]) == pytest.approx(0.0, abs=1e-6)
+    assert 0.0 < float(out["r"][0]) <= 1.0
+
 
