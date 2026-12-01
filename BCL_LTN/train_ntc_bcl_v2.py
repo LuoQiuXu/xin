@@ -135,6 +135,7 @@ DEFAULT_INDICES = (
 DEFAULT_BASE_ROOT = ROOT / "BCL_LTN" / "outputs" / "BCL_sym04_seed42"
 LEGACY_NOISE_ROOT = ROOT / "BCL_LTN" / "data"
 REGIMES = ("sym02", "sym04", "sym06", "asym04_coarse_cycle", "cifar100n_real")
+SUPPORTED_SEEDS = (42, 43, 44)
 N, K, SEED = 10_847, 100, 42
 STEPS_PER_EPOCH = (N + BATCH_SIZE - 1) // BATCH_SIZE
 
@@ -264,6 +265,71 @@ def verified_seed42_initialization(base_root: Path) -> Tuple[Dict[str, torch.Ten
     return state, {**source, "model_state_sha256": actual}
 
 
+def _generate_deterministic_initial_state(seed: int) -> Tuple[Dict[str, torch.Tensor], str]:
+    """Deterministically generate a detached CPU BCLCIFARModel state_dict and SHA256."""
+    set_seed(int(seed))
+    model = BCLCIFARModel()
+    state = {name: tensor.detach().clone().cpu() for name, tensor in model.state_dict().items()}
+    return state, state_dict_sha256(state)
+
+
+def verified_paired_initialization(
+    base_root: Path, seed: int = SEED
+) -> Tuple[Dict[str, torch.Tensor], Dict[str, object]]:
+    """Restore or create-once/verify paired BCLCIFARModel initialization for seed in {42, 43, 44}."""
+    seed_val = int(seed)
+    if seed_val not in SUPPORTED_SEEDS:
+        raise ValueError(f"Unsupported seed {seed_val}; expected one of {SUPPORTED_SEEDS}")
+    if seed_val == 42:
+        state, meta = verified_seed42_initialization(base_root)
+        return state, {
+            **meta,
+            "seed": 42,
+            "initialization_method": "verified_seed42_initialization",
+        }
+
+    ref_state, expected_sha = _generate_deterministic_initial_state(seed_val)
+    if expected_sha == INITIAL_STATE_SHA:
+        raise RuntimeError(f"Seed {seed_val} initial SHA256 unexpectedly collides with Seed 42")
+
+    init_file = base_root / f"init_seed{seed_val}.pth"
+    if init_file.exists():
+        if not init_file.is_file():
+            raise RuntimeError(f"Paired initialization path is not a regular file: {init_file}")
+    else:
+        base_root.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "seed": seed_val,
+            "model_state": ref_state,
+            "model_state_sha256": expected_sha,
+        }
+        with init_file.open("xb") as stream:
+            torch.save(payload, stream)
+
+    # Strict fail-closed verification on every run (existing or freshly created).
+    ckpt = safe_torch_load(init_file, torch.device("cpu"))
+    if (
+        not isinstance(ckpt, dict)
+        or "seed" not in ckpt
+        or "model_state" not in ckpt
+        or "model_state_sha256" not in ckpt
+    ):
+        raise RuntimeError(f"Paired initial checkpoint missing required keys: {init_file}")
+    loaded_state = load_initial_model_state(
+        init_file, expected_seed=seed_val, expected_sha256=expected_sha
+    )
+    loaded_sha = state_dict_sha256(loaded_state)
+    if loaded_sha != expected_sha:
+        raise RuntimeError(f"Loaded Seed-{seed_val} SHA256 mismatch: {loaded_sha} != {expected_sha}")
+    return loaded_state, {
+        "source": str(init_file),
+        "file_sha256": file_sha256(init_file),
+        "model_state_sha256": loaded_sha,
+        "seed": seed_val,
+        "initialization_method": f"deterministic_paired_seed{seed_val}_checkpoint",
+    }
+
+
 def make_train_loader(dataset: ObservedTrainDataset) -> Tuple[DataLoader, torch.Generator]:
     generator = torch.Generator()
     loader = DataLoader(
@@ -291,8 +357,13 @@ def configure_fp32_determinism(device: torch.device) -> None:
     torch.backends.cudnn.benchmark = False
 
 
-def seed_epoch(epoch_index: int, generator: torch.Generator, optimizer: torch.optim.Optimizer):
-    epoch_seed = epoch_seed_for(SEED, epoch_index)
+def seed_epoch(
+    epoch_index: int,
+    generator: torch.Generator,
+    optimizer: torch.optim.Optimizer,
+    seed: int = SEED,
+):
+    epoch_seed = epoch_seed_for(int(seed), epoch_index)
     set_seed(epoch_seed)
     generator.manual_seed(epoch_seed)
     lr = learning_rate_for_epoch(epoch_index)
@@ -531,12 +602,20 @@ def build_training_objects(
     observed_counts: np.ndarray,
     args: argparse.Namespace,
     device: torch.device,
+    *,
+    expected_init_sha256: Optional[str] = None,
 ):
-    set_seed(SEED)
+    seed_val = int(getattr(args, "seed", SEED))
+    set_seed(seed_val)
     model = BCLCIFARModel()
     model.load_state_dict(init_state, strict=True)
-    if state_dict_sha256(model.state_dict()) != INITIAL_STATE_SHA:
-        raise RuntimeError("Restored model initial SHA256 mismatch")
+    expected_sha = (
+        expected_init_sha256
+        if expected_init_sha256 is not None
+        else state_dict_sha256(init_state)
+    )
+    if state_dict_sha256(model.state_dict()) != expected_sha:
+        raise RuntimeError(f"Restored model initial SHA256 mismatch for seed {seed_val}")
     model.to(device).train()
 
     ema_teacher = EMATeacher(model, decay=args.ema_decay, warmup_ramp=True)
@@ -612,6 +691,12 @@ def resolve_calibration_transition_source(
 ) -> str:
     """Resolve which transition matrix ('raw' or 'effective') feeds calibrate_clean_prior()."""
     explicit = getattr(args, "prior_calibration_transition_source", None)
+    if bool(getattr(args, "legacy_v2_em", False)):
+        if getattr(args, "_prior_calibration_transition_source_explicit", False) or explicit is not None:
+            raise ValueError(
+                "--legacy-v2-em forbids --prior-calibration-transition-source"
+            )
+        return "not_applied_legacy_v2"
     mode = getattr(args, "module_a_mode", "none")
     is_a3_soft = (
         isinstance(controller, A3SoftNoJSController)
@@ -633,6 +718,117 @@ def resolve_calibration_transition_source(
     if explicit not in ("raw", "effective"):
         raise ValueError(f"Unsupported calibration transition source: {explicit}")
     return str(explicit)
+
+
+def execute_legacy_v2_em_update(
+    *,
+    epoch: int,
+    probs: torch.Tensor,
+    obs_tensor: torch.Tensor,
+    observed_counts_tensor: torch.Tensor,
+    cur_prior: torch.Tensor,
+    cur_transition: torch.Tensor,
+    args: argparse.Namespace,
+    prev_raw_transition: Optional[torch.Tensor] = None,
+) -> Dict[str, object]:
+    """Run bc222c34 NTC-BCL v2 EM update: reference_prior=None, no prior calibration, alpha=0.35."""
+    del epoch
+    if str(getattr(args, "module_a_mode", "none")) != "none":
+        raise RuntimeError("legacy_v2_em requires module_a_mode='none'")
+    if str(getattr(args, "g5_mode", "off")) != "off":
+        raise RuntimeError("legacy_v2_em requires g5_mode='off'")
+
+    # Telemetry-only fit diagnostics; does not affect EM estimates.
+    fit_stats = observed_fit_statistics(probs, obs_tensor)
+    est = estimate_anchored_transition_and_prior(
+        probs,
+        obs_tensor,
+        confidence_power=args.confidence_power,
+        shrinkage_mass=args.shrinkage_mass,
+        prior_pseudocount=args.prior_pseudocount,
+        reference_prior=None,
+    )
+    blend_alpha = float(args.transition_blend)
+    new_prior, new_transition = blend_transition_and_prior(
+        cur_prior,
+        cur_transition,
+        est.clean_prior,
+        est.transition,
+        blend_alpha=blend_alpha,
+    )
+    # Compatibility placeholder only; prior calibration is explicitly not applied in legacy_v2.
+    uncalibrated_prior_copy = est.clean_prior.detach().clone()
+    telemetry = compute_em_step_telemetry(
+        observed_counts=observed_counts_tensor,
+        cur_prior=cur_prior,
+        new_prior=new_prior,
+        raw_em_prior=est.clean_prior,
+        calibrated_prior=uncalibrated_prior_copy,
+        cur_transition=cur_transition,
+        new_transition=new_transition,
+        raw_transition=est.transition,
+        prev_raw_transition=prev_raw_transition,
+    )
+    return {
+        "em_mode": "legacy_v2",
+        "piw_applied": False,
+        "calibration_applied": False,
+        "fit_stats": fit_stats,
+        "reference_prior": None,
+        "est": est,
+        "calibrated_prior": uncalibrated_prior_copy,
+        "calibration_diag": {
+            "calibration_applied": False,
+            "reason": "not_applied_legacy_v2",
+        },
+        "calibration_transition": None,
+        "calibration_transition_source": "not_applied_legacy_v2",
+        "calibrated_noise_rate": None,
+        "new_prior": new_prior,
+        "new_transition": new_transition,
+        "alpha_pi_applied": blend_alpha,
+        "alpha_t_applied": blend_alpha,
+        "telemetry": telemetry,
+        "module_a": None,
+    }
+
+
+def dispatch_em_update(
+    *,
+    epoch: int,
+    probs: torch.Tensor,
+    obs_tensor: torch.Tensor,
+    observed_counts_tensor: torch.Tensor,
+    cur_prior: torch.Tensor,
+    cur_transition: torch.Tensor,
+    args: argparse.Namespace,
+    controller: Optional[Union[TransitionUpdateController, A3SoftNoJSController]],
+    prev_raw_transition: Optional[torch.Tensor] = None,
+) -> Dict[str, object]:
+    """Route EM update strictly to legacy_v2_em or controlled v2.1 update."""
+    if bool(getattr(args, "legacy_v2_em", False)):
+        if controller is not None:
+            raise RuntimeError("legacy_v2_em forbids any Module A transition controller")
+        return execute_legacy_v2_em_update(
+            epoch=epoch,
+            probs=probs,
+            obs_tensor=obs_tensor,
+            observed_counts_tensor=observed_counts_tensor,
+            cur_prior=cur_prior,
+            cur_transition=cur_transition,
+            args=args,
+            prev_raw_transition=prev_raw_transition,
+        )
+    return execute_controlled_em_update(
+        epoch=epoch,
+        probs=probs,
+        obs_tensor=obs_tensor,
+        observed_counts_tensor=observed_counts_tensor,
+        cur_prior=cur_prior,
+        cur_transition=cur_transition,
+        args=args,
+        controller=controller,
+    )
 
 
 def execute_controlled_em_update(
@@ -733,6 +929,9 @@ def execute_controlled_em_update(
         1.0 - (calibrated_prior * calibration_transition.diag()).sum().item()
     )
     return {
+        "em_mode": "controlled_v21",
+        "piw_applied": True,
+        "calibration_applied": True,
         "fit_stats": fit_stats,
         "reference_prior": reference_prior,
         "est": est,
@@ -764,6 +963,12 @@ def run_gpu_smoke(
     """Run 1-batch FP32 Smoke on both warmup (ramp=0) and semantic (ramp>0) + EM check."""
     torch.cuda.empty_cache()
     g5_cfg = build_g5_config(args)
+    seed_val = int(getattr(args, "seed", SEED))
+    expected_init_sha = str(
+        provenance.get("init_model_state_sha256")
+        or provenance.get("init", {}).get("model_state_sha256")
+        or state_dict_sha256(init_state)
+    )
     g5_smoke_em: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None
     records = {}
     for phase_name, epoch_idx, ramp_val in (
@@ -771,11 +976,17 @@ def run_gpu_smoke(
         ("semantic_active", max(1, args.warmup_epochs), 0.5),
     ):
         model, ema_teacher, correction, contrastive, optimizer, cur_pi, cur_t = (
-            build_training_objects(init_state, observed_counts, args, device)
+            build_training_objects(
+                init_state,
+                observed_counts,
+                args,
+                device,
+                expected_init_sha256=expected_init_sha,
+            )
         )
         calls = watch_calls(model, optimizer)
         loader, generator = make_train_loader(dataset)
-        epoch_seed, lr = seed_epoch(epoch_idx, generator, optimizer)
+        epoch_seed, lr = seed_epoch(epoch_idx, generator, optimizer, seed=seed_val)
         views, observed, indices = next(iter(loader))
         if len(observed) != BATCH_SIZE or indices.unique().numel() != BATCH_SIZE:
             raise RuntimeError("Smoke batch is not a full unique 256-sample batch")
@@ -822,8 +1033,8 @@ def run_gpu_smoke(
                 ema_teacher.model, dataset, device
             )
             obs_t = torch.from_numpy(dataset.observed).long()
-            smoke_ctrl = build_transition_controller(args)
-            upd = execute_controlled_em_update(
+            smoke_ctrl = None if bool(getattr(args, "legacy_v2_em", False)) else build_transition_controller(args)
+            upd = dispatch_em_update(
                 epoch=max(1, args.warmup_epochs),
                 probs=probs,
                 obs_tensor=obs_t,
@@ -834,7 +1045,6 @@ def run_gpu_smoke(
                 controller=smoke_ctrl,
             )
             est = upd["est"]
-            calibrated_prior = upd["calibrated_prior"]
             new_pi = upd["new_prior"]
             new_t = upd["new_transition"]
             correction.update_transition_and_prior(new_pi, new_t)
@@ -866,6 +1076,9 @@ def run_gpu_smoke(
                     "state_roundtrip_passed": True,
                 }
             em_test = {
+                "em_mode": upd.get("em_mode", "controlled_v21"),
+                "piw_applied": bool(upd.get("piw_applied", True)),
+                "calibration_applied": bool(upd.get("calibration_applied", True)),
                 "raw_em_noise_rate": est.estimated_noise_rate,
                 "calibrated_noise_rate": upd["calibrated_noise_rate"],
                 "calibration_transition_source": upd["calibration_transition_source"],
@@ -917,7 +1130,13 @@ def run_gpu_smoke(
             raise RuntimeError("G5 smoke requires semantic_active EM update")
         s_probs, s_pi, s_t = g5_smoke_em
         model, ema_teacher, correction, contrastive, optimizer, _, _ = (
-            build_training_objects(init_state, observed_counts, args, device)
+            build_training_objects(
+                init_state,
+                observed_counts,
+                args,
+                device,
+                expected_init_sha256=expected_init_sha,
+            )
         )
         correction.update_transition_and_prior(s_pi, s_t)
         g5_cache = SampleReliabilityCache(dataset.indices, torch.from_numpy(dataset.observed).long())
@@ -931,7 +1150,7 @@ def run_gpu_smoke(
         calls = watch_calls(model, optimizer)
         loader, generator = make_train_loader(dataset)
         ep_idx = g5_cfg.start_epoch - 1
-        epoch_seed, lr = seed_epoch(ep_idx, generator, optimizer)
+        epoch_seed, lr = seed_epoch(ep_idx, generator, optimizer, seed=seed_val)
         views, observed, indices = next(iter(loader))
         g_batch, _ = g5_cache.lookup_batch(indices, observed)
         if g_batch.requires_grad or not bool(torch.isfinite(g_batch).all()):
@@ -987,6 +1206,12 @@ def run_gpu_smoke(
     summary = {
         "passed": True,
         "regime": args.regime,
+        "seed": seed_val,
+        "method_mode": provenance.get("method_mode"),
+        "paired_group_id": provenance.get("paired_group_id"),
+        "init_model_state_sha256": provenance.get("init_model_state_sha256"),
+        "init_file_sha256": provenance.get("init_file_sha256"),
+        "initialization_method": provenance.get("initialization_method"),
         "provenance": provenance,
         "official_test_opens": test_gate.opens,
         "truth_opens": truth_gate.opens,
@@ -1009,6 +1234,7 @@ def save_checkpoint(
     updates: int,
     provenance: Dict[str, object],
     module_a_state: Optional[Dict[str, object]] = None,
+    seed: int = SEED,
 ) -> Dict[str, object]:
     model_state = model.state_dict()
     ema_state = ema_teacher.model.state_dict()
@@ -1016,7 +1242,7 @@ def save_checkpoint(
     ema_sha = state_dict_sha256(ema_state)
     payload: Dict[str, object] = {
         "epoch": epoch,
-        "seed": SEED,
+        "seed": int(seed),
         "model_state": model_state,
         "model_state_sha256": model_sha,
         "ema_model_state": ema_state,
@@ -1206,6 +1432,14 @@ def offline_truth_and_estimator_audit(
             raw_pi = arr["raw_em_prior"].astype(np.float64)
             raw_t = arr["raw_em_transition"].astype(np.float64)
             calibrated_pi = arr["calibrated_prior"].astype(np.float64)
+            if "calibration_applied" in arr.files:
+                cal_applied = bool(arr["calibration_applied"].item())
+            elif "calibration_transition_source" in arr.files:
+                cal_applied = (
+                    str(arr["calibration_transition_source"].item()) != "not_applied_legacy_v2"
+                )
+            else:
+                cal_applied = True
             if "calibration_transition_source" in arr.files:
                 cal_source = str(arr["calibration_transition_source"].item())
                 cal_t = t_hat if cal_source == "effective" else raw_t
@@ -1213,8 +1447,10 @@ def offline_truth_and_estimator_audit(
                 cal_t = t_hat if "alpha_t_applied" in arr.files else raw_t
         pi_kl = float(np.sum(pi_true * np.log((pi_true + pi_eps) / (pi_hat + pi_eps))))
         raw_kl = float(np.sum(pi_true * np.log((pi_true + pi_eps) / (raw_pi + pi_eps))))
-        calibrated_kl = float(
-            np.sum(pi_true * np.log((pi_true + pi_eps) / (calibrated_pi + pi_eps)))
+        calibrated_kl = (
+            float(np.sum(pi_true * np.log((pi_true + pi_eps) / (calibrated_pi + pi_eps))))
+            if cal_applied
+            else None
         )
         t_fro_prev = (
             None if prev_t_hat is None else float(np.linalg.norm(t_hat - prev_t_hat, ord="fro"))
@@ -1231,10 +1467,13 @@ def offline_truth_and_estimator_audit(
         em_audit_rows.append(
             {
                 "epoch": snap["epoch"],
+                "calibration_applied": cal_applied,
                 "realized_noise_rate": float(t_manifest["realized_noise_rate"]),
                 "raw_estimated_noise_rate": float(1.0 - np.dot(raw_pi, np.diag(raw_t))),
-                "calibrated_estimated_noise_rate": float(
-                    1.0 - np.dot(calibrated_pi, np.diag(cal_t))
+                "calibrated_estimated_noise_rate": (
+                    float(1.0 - np.dot(calibrated_pi, np.diag(cal_t)))
+                    if cal_applied
+                    else None
                 ),
                 "blended_estimated_noise_rate": float(1.0 - np.dot(pi_hat, np.diag(t_hat))),
                 "blended_T_mae": float(np.mean(np.abs(t_hat - true_t))),
@@ -1245,14 +1484,25 @@ def offline_truth_and_estimator_audit(
                 "raw_prior_kl": raw_kl,
                 "raw_prior_mae": float(np.mean(np.abs(raw_pi - pi_true))),
                 "raw_prior_min": float(raw_pi.min()),
-                "calibrated_prior_mae": float(np.mean(np.abs(calibrated_pi - pi_true))),
+                "calibrated_prior_mae": (
+                    float(np.mean(np.abs(calibrated_pi - pi_true))) if cal_applied else None
+                ),
                 "calibrated_prior_kl": calibrated_kl,
-                "calibrated_prior_min": float(calibrated_pi.min()),
+                "calibrated_prior_min": float(calibrated_pi.min()) if cal_applied else None,
                 "blended_prior_min": float(pi_hat.min()),
                 "few_to_many_prior_mean_ratio": float(pi_hat[few_ids].mean() / many_mean) if many_mean > 0 else None,
                 "few_to_many_prior_mass_ratio": float(pi_hat[few_ids].sum() / many_sum) if many_sum > 0 else None,
                 "few_to_medium_transition_mass_est": float(t_hat[np.ix_(few_ids, med_ids)].sum(axis=1).mean()),
                 "few_to_medium_transition_mass_true": few_to_med_true,
+                "blended_many_T_diag_mae": float(np.mean(np.abs(np.diag(t_hat)[many_ids] - np.diag(true_t)[many_ids]))),
+                "blended_med_T_diag_mae": float(np.mean(np.abs(np.diag(t_hat)[med_ids] - np.diag(true_t)[med_ids]))),
+                "blended_few_T_diag_mae": float(np.mean(np.abs(np.diag(t_hat)[few_ids] - np.diag(true_t)[few_ids]))),
+                "blended_many_row_tv_mean": float(np.mean(0.5 * np.abs(t_hat[many_ids] - true_t[many_ids]).sum(axis=1))),
+                "blended_med_row_tv_mean": float(np.mean(0.5 * np.abs(t_hat[med_ids] - true_t[med_ids]).sum(axis=1))),
+                "blended_few_row_tv_mean": float(np.mean(0.5 * np.abs(t_hat[few_ids] - true_t[few_ids]).sum(axis=1))),
+                "blended_many_prior_mae": float(np.mean(np.abs(pi_hat[many_ids] - pi_true[many_ids]))),
+                "blended_med_prior_mae": float(np.mean(np.abs(pi_hat[med_ids] - pi_true[med_ids]))),
+                "blended_few_prior_mae": float(np.mean(np.abs(pi_hat[few_ids] - pi_true[few_ids]))),
                 "blended_transition_frobenius_delta_from_prev": t_fro_prev,
                 "raw_transition_frobenius_delta_from_prev": raw_t_fro_prev,
             }
@@ -1395,26 +1645,36 @@ def write_v2_report(
         for row in history_rows
         if row.get("em_update") is not None
     ]
+    is_legacy = bool(getattr(args, "legacy_v2_em", False)) or any(
+        stats.get("em_mode") == "legacy_v2"
+        or stats.get("calibration_transition_source") == "not_applied_legacy_v2"
+        for _, stats in fit_rows
+    )
     is_a3_soft = (
-        getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous"
-        or getattr(args, "estimator_only", False)
-        or any(
-            isinstance(stats.get("module_a"), dict)
-            and stats["module_a"].get("mode") == "a3_soft_nojs_continuous"
-            for _, stats in fit_rows
+        not is_legacy
+        and (
+            getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous"
+            or getattr(args, "estimator_only", False)
+            or any(
+                isinstance(stats.get("module_a"), dict)
+                and stats["module_a"].get("mode") == "a3_soft_nojs_continuous"
+                for _, stats in fit_rows
+            )
         )
     )
     is_g4 = (
-        not is_a3_soft
+        not is_legacy
+        and not is_a3_soft
         and (
             getattr(args, "module_a_mode", "none") == "mg_dtdd"
             or any(stats.get("module_a") is not None for _, stats in fit_rows)
         )
     )
     g5_mode = str(getattr(args, "g5_mode", "off"))
-    is_g5 = g5_mode != "off"
+    is_g5 = (not is_legacy) and (g5_mode != "off")
     is_g3e = (
-        not is_g4
+        not is_legacy
+        and not is_g4
         and not is_a3_soft
         and (
             getattr(args, "prior_calibration_transition_source", None) == "effective"
@@ -1423,22 +1683,26 @@ def write_v2_report(
     )
     g5_tags = {"fc": "G5-FC", "fc_cc": "G5-FC-CC", "bcl": "G5-BCL", "joint": "G5-Joint"}
     version_tag = (
-        g5_tags.get(g5_mode)
-        if is_g5
+        "Legacy"
+        if is_legacy
         else (
-            "Estimator-only"
-            if is_a3_soft
-            else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
+            g5_tags.get(g5_mode)
+            if is_g5
+            else (
+                "Estimator-only"
+                if is_a3_soft
+                else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
+            )
         )
     )
-    cal_t_source = "effective" if (is_g4 or is_g3e) else "raw"
+    cal_t_source = "not_applied_legacy_v2" if is_legacy else ("effective" if (is_g4 or is_g3e) else "raw")
     g5_line = (
         f"- Module G5 (`{g5_mode}`): EM-posterior semantic reliability gating starting Ep `{getattr(args, 'g5_start_epoch', 161)}` "
         f"(w_min=`{getattr(args, 'g5_w_min', 0.25)}`, refresh every EM step; instance-pair positive=1.0, support/denom invariant)."
         if is_g5
         else None
     )
-    if g5_mode == "fc_cc":
+    if is_g5 and g5_mode == "fc_cc":
         g5_line += (
             f" Class-conditional calibration: anchor_threshold={getattr(args, 'g5_cc_anchor_threshold', 0.65)}, "
             f"anchor_power={getattr(args, 'g5_cc_anchor_power', 2.0)}, "
@@ -1471,17 +1735,31 @@ def write_v2_report(
         if is_a3_soft
         else f"transition blend={args.transition_blend}"
     )
-    lines = [
-        f"# NTC-BCL v2.1 {version_tag} Report — {args.regime}",
-        "",
-        f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
-        "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
-        f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
-        f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + {blend_desc}",
-        module_a_line,
-        *( (g5_line,) if g5_line is not None else () ),
-        "",
-    ]
+    if is_legacy:
+        lines = [
+            f"# NTC-BCL v2 Legacy Report — {args.regime}",
+            "",
+            f"- Seed: `{getattr(args, 'seed', SEED)}`",
+            f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
+            "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
+            f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
+            f"- EM mode=legacy_v2 (`bc222c34`): PiW OFF | prior calibration OFF (`not_applied_legacy_v2`) | alpha={args.transition_blend}",
+            "- Module A OFF | G5 OFF",
+            "",
+        ]
+    else:
+        lines = [
+            f"# NTC-BCL v2.1 {version_tag} Report — {args.regime}",
+            "",
+            f"- Seed: `{getattr(args, 'seed', SEED)}`",
+            f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
+            "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
+            f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
+            f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + {blend_desc}",
+            module_a_line,
+            *( (g5_line,) if g5_line is not None else () ),
+            "",
+        ]
     if fit_rows:
         lines.extend([
             "## Zero-Intervention Observed-Label Fit Diagnostics",
@@ -1593,15 +1871,33 @@ def write_v2_report(
             extra_truth_lines.append(
                 f"- Post-Epoch-160 max blended `||T_t - T_{{t-5}}||_F`: `{max(post160_deltas):.6e}`{raw_post160_str}"
             )
+        cal_rate = last_em.get("calibrated_estimated_noise_rate")
+        cal_mae = last_em.get("calibrated_prior_mae")
+        cal_kl = last_em.get("calibrated_prior_kl")
+        cal_applied = bool(last_em.get("calibration_applied", cal_rate is not None)) and not is_legacy
+        if cal_applied and cal_rate is not None and cal_mae is not None and cal_kl is not None:
+            noise_line = (
+                f"- Estimated noise raw / calibrated / blended (Epoch {last_em['epoch']}): "
+                f"`{last_em['raw_estimated_noise_rate']:.4f}` / `{cal_rate:.4f}` / `{last_em['blended_estimated_noise_rate']:.4f}`"
+            )
+            mae_line = f"- Prior MAE (raw / calibrated / blended): `{last_em['raw_prior_mae']:.5f}` / `{cal_mae:.5f}` / `{last_em['blended_prior_mae']:.5f}`"
+            kl_line = f"- Prior KL (raw / calibrated / blended): `{last_em['raw_prior_kl']:.5f}` / `{cal_kl:.5f}` / `{last_em['blended_prior_kl']:.5f}` | Min blended prior: `{last_em['blended_prior_min']:.2e}`"
+        else:
+            noise_line = (
+                f"- Estimated noise raw / blended (Epoch {last_em['epoch']}, prior calibration OFF): "
+                f"`{last_em['raw_estimated_noise_rate']:.4f}` / `{last_em['blended_estimated_noise_rate']:.4f}`"
+            )
+            mae_line = f"- Prior MAE (raw / blended): `{last_em['raw_prior_mae']:.5f}` / `{last_em['blended_prior_mae']:.5f}`"
+            kl_line = f"- Prior KL (raw / blended): `{last_em['raw_prior_kl']:.5f}` / `{last_em['blended_prior_kl']:.5f}` | Min blended prior: `{last_em['blended_prior_min']:.2e}`"
         lines.extend([
             "",
             "## Online Anchored EM Evolution (Offline Truth Audit)",
             "",
             f"- Realized dataset noise: `{diag_summary['realized_noise_rate']:.4f}`",
-            f"- Estimated noise raw / calibrated / blended (Epoch {last_em['epoch']}): `{last_em['raw_estimated_noise_rate']:.4f}` / `{last_em['calibrated_estimated_noise_rate']:.4f}` / `{last_em['blended_estimated_noise_rate']:.4f}`",
+            noise_line,
             f"- Final blended `T` MAE: `{last_em['blended_T_mae']:.6f}` | `T` diag MAE: `{last_em['blended_T_diag_mae']:.4f}`",
-            f"- Prior MAE (raw / calibrated / blended): `{last_em['raw_prior_mae']:.5f}` / `{last_em['calibrated_prior_mae']:.5f}` / `{last_em['blended_prior_mae']:.5f}`",
-            f"- Prior KL (raw / calibrated / blended): `{last_em['raw_prior_kl']:.5f}` / `{last_em['calibrated_prior_kl']:.5f}` / `{last_em['blended_prior_kl']:.5f}` | Min blended prior: `{last_em['blended_prior_min']:.2e}`",
+            mae_line,
+            kl_line,
             *extra_truth_lines,
             "",
         ])
@@ -1668,15 +1964,19 @@ def write_v2_report(
         "joint": "NTC_BCL_V21_G5_JOINT_REPORT.md",
     }
     report_name = (
-        g5_report_names[g5_mode]
-        if is_g5
+        "NTC_BCL_V2_LEGACY_REPORT.md"
+        if is_legacy
         else (
-            "NTC_BCL_V21_ESTIMATOR_ONLY_REPORT.md"
-            if is_a3_soft
+            g5_report_names[g5_mode]
+            if is_g5
             else (
-                "NTC_BCL_V21_G4_REPORT.md"
-                if is_g4
-                else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+                "NTC_BCL_V21_ESTIMATOR_ONLY_REPORT.md"
+                if is_a3_soft
+                else (
+                    "NTC_BCL_V21_G4_REPORT.md"
+                    if is_g4
+                    else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+                )
             )
         )
     )
@@ -1716,12 +2016,35 @@ def collect_source_provenance() -> Dict[str, object]:
     }
 
 
+def resolve_method_mode(args: argparse.Namespace) -> str:
+    """Return canonical method label for paired auditing and provenance."""
+    if bool(getattr(args, "legacy_v2_em", False)):
+        return "legacy_v2"
+    if bool(getattr(args, "estimator_only", False)) or (
+        getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous"
+    ):
+        return "estimator_only"
+    g5_mode = str(getattr(args, "g5_mode", "off"))
+    if g5_mode != "off":
+        return f"g5_{g5_mode}"
+    if getattr(args, "module_a_mode", "none") == "mg_dtdd":
+        return "g4"
+    return "g3e" if getattr(args, "prior_calibration_transition_source", None) == "effective" else "g3"
+
+
+def resolve_paired_group_id(regime: str, seed: int) -> str:
+    """Return deterministic pairing identifier shared across methods with the same seed."""
+    return f"{regime}_seed{int(seed)}"
+
+
 def train_v2(args: argparse.Namespace) -> None:
     if args.output.exists() and any(args.output.iterdir()):
         raise FileExistsError(f"Refusing to overwrite non-empty output directory: {args.output}")
     device = torch.device(args.device)
     configure_fp32_determinism(device)
 
+    seed_val = int(getattr(args, "seed", SEED))
+    is_legacy = bool(getattr(args, "legacy_v2_em", False))
     regime_dir = args.stage1_data_root / args.regime
     truth_gate = RegimeTruthGate(regime_dir)
     truth_gate.install()
@@ -1733,15 +2056,41 @@ def train_v2(args: argparse.Namespace) -> None:
     )
     cal_transition_source = resolve_calibration_transition_source(args)
     g5_cfg = build_g5_config(args)
+    if is_legacy:
+        if getattr(args, "estimator_only", False):
+            raise ValueError("--legacy-v2-em and --estimator-only are mutually exclusive")
+        if getattr(args, "module_a_mode", "none") != "none":
+            raise ValueError("--legacy-v2-em requires --module-a-mode none")
+        if g5_cfg.enabled:
+            raise ValueError("--legacy-v2-em requires --g5-mode off")
     if getattr(args, "estimator_only", False) and g5_cfg.enabled:
         raise ValueError("Estimator-only mode requires G5 to be OFF")
-    init_state, init_meta = verified_seed42_initialization(args.base_root)
+    init_state, init_meta = verified_paired_initialization(args.base_root, seed_val)
+    method_mode = resolve_method_mode(args)
+    paired_group_id = resolve_paired_group_id(args.regime, seed_val)
+    indices_sha = str(regime_manifest.get("indices_sha256") or FIXED_INDICES_SHA256)
+    obs_sha = str(regime_manifest["observed_labels_sha256"])
     provenance = {
         **source_prov,
         "regime": args.regime,
-        "regime_manifest_observed_sha256": regime_manifest["observed_labels_sha256"],
+        "seed": seed_val,
+        "init_model_state_sha256": init_meta["model_state_sha256"],
+        "init_file_sha256": init_meta["file_sha256"],
+        "initialization_method": init_meta["initialization_method"],
+        "method_mode": method_mode,
+        "paired_group_id": paired_group_id,
+        "regime_manifest_observed_sha256": obs_sha,
+        "indices_sha256": indices_sha,
+        "observed_labels_sha256": obs_sha,
+        "PiW_applied": not is_legacy,
+        "prior_calibration_applied": not is_legacy,
+        "em_mode": "legacy_v2" if is_legacy else "controlled_v21",
+        "legacy_v2_em": is_legacy,
+        "module_a_mode": getattr(args, "module_a_mode", "none"),
+        "g5_mode": g5_cfg.mode,
         "init": init_meta,
         "hyperparams": {
+            "seed": seed_val,
             "epochs": args.epochs,
             "warmup_epochs": args.warmup_epochs,
             "semantic_ramp_epochs": args.semantic_ramp_epochs,
@@ -1751,15 +2100,23 @@ def train_v2(args: argparse.Namespace) -> None:
             "shrinkage_mass": args.shrinkage_mass,
             "prior_pseudocount": args.prior_pseudocount,
             "transition_blend": args.transition_blend,
+            "legacy_v2_em": is_legacy,
+            "em_mode": "legacy_v2" if is_legacy else "controlled_v21",
+            "PiW_applied": not is_legacy,
+            "prior_calibration_applied": not is_legacy,
             "estimator_only": bool(getattr(args, "estimator_only", False)),
             "module_a_mode": getattr(args, "module_a_mode", "none"),
             "prior_calibration_transition_source": cal_transition_source,
-            "module_b": "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor",
-            "prior_calibration_lambda_h": args.prior_calibration_lambda,
-            "prior_min_count": args.prior_min_count,
-            "prior_min_probability": float(args.prior_min_count) / float(N),
-            "prior_calibration_max_iter": args.prior_calibration_max_iter,
-            "prior_calibration_tolerance": args.prior_calibration_tolerance,
+            "module_b": (
+                "none_legacy_v2"
+                if is_legacy
+                else "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor"
+            ),
+            "prior_calibration_lambda_h": None if is_legacy else args.prior_calibration_lambda,
+            "prior_min_count": None if is_legacy else args.prior_min_count,
+            "prior_min_probability": None if is_legacy else (float(args.prior_min_count) / float(N)),
+            "prior_calibration_max_iter": None if is_legacy else args.prior_calibration_max_iter,
+            "prior_calibration_tolerance": None if is_legacy else args.prior_calibration_tolerance,
             "support_floor_ratio": args.support_floor_ratio,
             "denominator_epsilon": args.denominator_epsilon,
             "q_temperature": args.q_temperature,
@@ -1834,9 +2191,15 @@ def train_v2(args: argparse.Namespace) -> None:
         g5_dir.mkdir()
 
     model, ema_teacher, correction, contrastive, optimizer, cur_prior, cur_transition = (
-        build_training_objects(init_state, observed_counts, args, device)
+        build_training_objects(
+            init_state,
+            observed_counts,
+            args,
+            device,
+            expected_init_sha256=str(init_meta["model_state_sha256"]),
+        )
     )
-    controller = build_transition_controller(args)
+    controller = None if is_legacy else build_transition_controller(args)
     observed_counts_tensor = torch.as_tensor(observed_counts, dtype=torch.float64)
     calls = watch_calls(model, optimizer)
     loader, generator = make_train_loader(dataset)
@@ -1852,13 +2215,14 @@ def train_v2(args: argparse.Namespace) -> None:
         dataset.pixels, dataset.indices, dataset.eval_transform
     )
     eval_ds_sorted = eval_ds
+    prev_raw_t_for_legacy: Optional[torch.Tensor] = None
 
     total_updates = 0
     started = time.perf_counter()
     with (args.output / "history.jsonl").open("x", encoding="utf-8") as log_file:
         for epoch_index in range(args.epochs):
             epoch = epoch_index + 1
-            epoch_seed, lr = seed_epoch(epoch_index, generator, optimizer)
+            epoch_seed, lr = seed_epoch(epoch_index, generator, optimizer, seed=seed_val)
             ramp = semantic_ramp_for_epoch(
                 epoch_index, args.warmup_epochs, args.semantic_ramp_epochs
             )
@@ -1956,7 +2320,7 @@ def train_v2(args: argparse.Namespace) -> None:
                 teacher_probs, _ = evaluate_deterministic_train_probabilities(
                     ema_teacher.model, dataset, device
                 )
-                upd = execute_controlled_em_update(
+                upd = dispatch_em_update(
                     epoch=epoch,
                     probs=teacher_probs,
                     obs_tensor=obs_tensor,
@@ -1965,10 +2329,12 @@ def train_v2(args: argparse.Namespace) -> None:
                     cur_transition=cur_transition,
                     args=args,
                     controller=controller,
+                    prev_raw_transition=prev_raw_t_for_legacy,
                 )
                 fit_stats = upd["fit_stats"]
                 reference_prior = upd["reference_prior"]
                 est = upd["est"]
+                prev_raw_t_for_legacy = est.transition.detach().clone()
                 calibrated_prior = upd["calibrated_prior"]
                 calibration_diag = upd["calibration_diag"]
                 new_prior = upd["new_prior"]
@@ -1981,6 +2347,9 @@ def train_v2(args: argparse.Namespace) -> None:
                 snap_path = em_dir / f"epoch_{epoch:03d}.npz"
                 telemetry = upd["telemetry"]
                 snap_extra: Dict[str, object] = {
+                    "calibration_applied": np.asarray(
+                        bool(upd.get("calibration_applied", True)), dtype=np.bool_
+                    ),
                     "blended_transition_frobenius_delta": np.asarray(
                         telemetry["blended_transition_frobenius_delta"], dtype=np.float64
                     ),
@@ -1989,6 +2358,8 @@ def train_v2(args: argparse.Namespace) -> None:
                         telemetry["calibration_prior_l1_delta"], dtype=np.float64
                     ),
                 }
+                if reference_prior is not None:
+                    snap_extra["reference_prior"] = reference_prior.cpu().numpy()
                 if telemetry.get("raw_transition_frobenius_delta") is not None:
                     snap_extra["raw_transition_frobenius_delta"] = np.asarray(
                         telemetry["raw_transition_frobenius_delta"], dtype=np.float64
@@ -2006,7 +2377,6 @@ def train_v2(args: argparse.Namespace) -> None:
                 with snap_path.open("xb") as sf:
                     np.savez_compressed(
                         sf,
-                        reference_prior=reference_prior.cpu().numpy(),
                         raw_em_prior=est.clean_prior.cpu().numpy(),
                         raw_em_transition=est.transition.cpu().numpy(),
                         calibrated_prior=calibrated_prior.cpu().numpy(),
@@ -2054,6 +2424,9 @@ def train_v2(args: argparse.Namespace) -> None:
 
                 em_meta = {
                     "epoch": epoch,
+                    "em_mode": upd.get("em_mode", "controlled_v21"),
+                    "piw_applied": bool(upd.get("piw_applied", True)),
+                    "calibration_applied": bool(upd.get("calibration_applied", True)),
                     "student_state_sha256": state_dict_sha256(model.state_dict()),
                     "ema_state_sha256": state_dict_sha256(ema_teacher.model.state_dict()),
                     "raw_estimated_noise_rate": est.estimated_noise_rate,
@@ -2175,6 +2548,7 @@ def train_v2(args: argparse.Namespace) -> None:
                         if controller is not None and hasattr(controller, "state_dict")
                         else None
                     ),
+                    seed=seed_val,
                 )
                 checkpoints.append(ckpt_meta)
                 s_pred = predict_classes(model, eval_ds_sorted, device)
@@ -2227,14 +2601,38 @@ def train_v2(args: argparse.Namespace) -> None:
             test_gate,
         )
     write_v2_report(args.output, args, history_rows, diag_summary, test_summary)
+    final_provenance = {
+        **provenance,
+        "epochs_completed": args.epochs,
+        "total_optimizer_updates": total_updates,
+        "official_test_opens": test_gate.opens,
+        "truth_opens": truth_gate.opens,
+    }
     json_dump(
         args.output / "run_summary.json",
         {
             "regime": args.regime,
+            "seed": seed_val,
+            "init_model_state_sha256": init_meta["model_state_sha256"],
+            "init_file_sha256": init_meta["file_sha256"],
+            "initialization_method": init_meta["initialization_method"],
+            "method_mode": method_mode,
+            "paired_group_id": paired_group_id,
+            "regime_manifest_observed_sha256": obs_sha,
+            "indices_sha256": indices_sha,
+            "observed_labels_sha256": obs_sha,
+            "PiW_applied": not is_legacy,
+            "prior_calibration_applied": not is_legacy,
+            "em_mode": "legacy_v2" if is_legacy else "controlled_v21",
+            "legacy_v2_em": is_legacy,
+            "git_branch": source_prov["git_branch"],
+            "git_head": source_prov["git_head"],
+            "v2_source_dirty": source_prov["v2_source_dirty"],
+            "v2_source_sha256": source_prov["v2_source_sha256"],
             "epochs_completed": args.epochs,
             "total_optimizer_updates": total_updates,
             "total_seconds": total_seconds,
-            "provenance": provenance,
+            "provenance": final_provenance,
             "checkpoints": checkpoints,
             "official_test_opens": test_gate.opens,
             "truth_opens": truth_gate.opens,
@@ -2298,14 +2696,41 @@ def finalize_saved_run(args: argparse.Namespace) -> None:
     )
     write_v2_report(args.output, args, history_rows, diag_summary, test_summary)
     total_seconds = float(sum(float(r["epoch_seconds"]) for r in history_rows))
+    saved_ckpt = safe_torch_load(Path(final_ckpt["path"]), torch.device("cpu"))
+    saved_prov = dict(saved_ckpt.get("provenance") or {})
+    total_updates = args.epochs * STEPS_PER_EPOCH
+    final_prov = {
+        **saved_prov,
+        "epochs_completed": args.epochs,
+        "total_optimizer_updates": total_updates,
+        "official_test_opens": test_gate.opens,
+        "truth_opens": int(saved_prov.get("truth_opens", 0)),
+    }
     json_dump(
         args.output / "run_summary.json",
         {
             "regime": args.regime,
+            "seed": saved_prov.get("seed", int(saved_ckpt.get("seed", getattr(args, "seed", SEED)))),
+            "init_model_state_sha256": saved_prov.get("init_model_state_sha256"),
+            "init_file_sha256": saved_prov.get("init_file_sha256"),
+            "initialization_method": saved_prov.get("initialization_method"),
+            "method_mode": saved_prov.get("method_mode"),
+            "paired_group_id": saved_prov.get("paired_group_id"),
+            "regime_manifest_observed_sha256": saved_prov.get("regime_manifest_observed_sha256"),
+            "indices_sha256": saved_prov.get("indices_sha256"),
+            "observed_labels_sha256": saved_prov.get("observed_labels_sha256"),
+            "PiW_applied": saved_prov.get("PiW_applied"),
+            "prior_calibration_applied": saved_prov.get("prior_calibration_applied"),
+            "em_mode": saved_prov.get("em_mode"),
+            "legacy_v2_em": saved_prov.get("legacy_v2_em"),
+            "git_branch": saved_prov.get("git_branch"),
+            "git_head": saved_prov.get("git_head"),
+            "v2_source_dirty": saved_prov.get("v2_source_dirty"),
+            "v2_source_sha256": saved_prov.get("v2_source_sha256"),
             "epochs_completed": args.epochs,
-            "total_optimizer_updates": args.epochs * STEPS_PER_EPOCH,
+            "total_optimizer_updates": total_updates,
             "total_seconds": total_seconds,
-            "provenance": safe_torch_load(Path(final_ckpt["path"]), torch.device("cpu")).get("provenance"),
+            "provenance": final_prov,
             "checkpoints": [
                 {
                     "epoch": e["epoch"],
@@ -2339,6 +2764,7 @@ class _ExplicitStrAction(argparse.Action):
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="NTC-BCL v2 single-pass self-evolving trainer")
     parser.add_argument("--regime", choices=REGIMES, default="sym04")
+    parser.add_argument("--seed", type=int, choices=SUPPORTED_SEEDS, default=SEED)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument("--stage1-data-root", type=Path, default=DEFAULT_STAGE1_DATA_ROOT)
@@ -2348,6 +2774,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--skip-test", action="store_true")
     parser.add_argument("--finalize-saved", action="store_true")
+    parser.add_argument(
+        "--legacy-v2-em",
+        action="store_true",
+        help="Run exact bc222c34 Legacy NTC-BCL v2 EM (PiW OFF, prior calibration OFF, Module A OFF, G5 OFF, alpha=transition_blend).",
+    )
     parser.add_argument(
         "--estimator-only",
         action="store_true",
@@ -2419,6 +2850,18 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--g5-cc-many-count-threshold", type=float, default=100.0)
     parser.add_argument("--g5-cc-few-count-threshold", type=float, default=20.0)
     args = parser.parse_args(argv)
+    if args.legacy_v2_em:
+        if args.estimator_only:
+            raise ValueError("--legacy-v2-em and --estimator-only are mutually exclusive")
+        if args.g5_mode != "off":
+            raise ValueError("--legacy-v2-em requires --g5-mode off")
+        if args.module_a_mode != "none":
+            raise ValueError("--legacy-v2-em requires --module-a-mode none")
+        if getattr(args, "_prior_calibration_transition_source_explicit", False):
+            raise ValueError(
+                "--legacy-v2-em forbids passing --prior-calibration-transition-source"
+            )
+        args.module_a_mode = "none"
     if args.estimator_only:
         if args.g5_mode != "off":
             raise ValueError("Estimator-only mode forbids enabling G5 (--g5-mode must be off)")
