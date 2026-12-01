@@ -30,7 +30,7 @@ def _make_estimator_only_args(
 ) -> SimpleNamespace:
     return SimpleNamespace(
         estimator_only=True,
-        module_a_mode="a3_soft_nojs",
+        module_a_mode="a3_soft_nojs_continuous",
         prior_calibration_transition_source="raw",
         confidence_power=2.0,
         shrinkage_mass=10.0,
@@ -340,6 +340,12 @@ def test_36_step_schedule_simulation_and_post_ep160_strict_t_freeze(monkeypatch:
         assert torch.allclose(cur_t.sum(dim=1), torch.ones(k, dtype=torch.float64), atol=1e-10, rtol=0)
         assert torch.isfinite(cur_t).all() and torch.isfinite(cur_pi).all()
 
+        if ep == 20:
+            assert ma["raw_transition_frobenius_delta"] is None
+        else:
+            assert ma["raw_transition_frobenius_delta"] is not None
+            assert float(ma["raw_transition_frobenius_delta"]) >= 0.0
+
         if ep == 160:
             assert upd["alpha_t_applied"] == pytest.approx(0.05, abs=1e-12)
             assert ma["rho_t_applied"] == pytest.approx(0.02, abs=1e-12)
@@ -349,8 +355,9 @@ def test_36_step_schedule_simulation_and_post_ep160_strict_t_freeze(monkeypatch:
             assert upd["alpha_t_applied"] == 0.0
             assert ma["rho_t_applied"] == 0.0
             assert ma["p_bar_step_fro_delta"] == 0.0
-            assert ma["transition_frobenius_delta"] == 0.0
-            assert ma["transition_frozen"] is True
+            assert ma["blended_transition_frobenius_delta"] == 0.0
+            assert ma["blended_transition_frozen"] is True
+            assert float(ma["raw_transition_frobenius_delta"]) > 0.0
             assert torch.equal(cur_t, t_ep160)
             assert torch.equal(ctrl.p_bar_snapshot(), pbar_ep160)
             post160_pi_deltas.append(float(ma["prior_l1_delta"]))
@@ -368,7 +375,7 @@ def test_cli_estimator_only_isolation_fail_closed_and_provenance(tmp_path):
 
     est_args = train_mod.parse_args(["--output", str(tmp_path / "est"), "--estimator-only"])
     assert est_args.estimator_only is True
-    assert est_args.module_a_mode == "a3_soft_nojs"
+    assert est_args.module_a_mode == "a3_soft_nojs_continuous"
     assert est_args.prior_min_count == pytest.approx(5.0)
     assert est_args.prior_calibration_lambda == pytest.approx(1.0)
     assert est_args.g5_mode == "off"
@@ -377,7 +384,7 @@ def test_cli_estimator_only_isolation_fail_closed_and_provenance(tmp_path):
 
     with pytest.raises(ValueError, match="forbids enabling G5"):
         train_mod.parse_args(["--output", str(tmp_path / "bad1"), "--estimator-only", "--g5-mode", "fc"])
-    with pytest.raises(ValueError, match="a3_soft_nojs"):
+    with pytest.raises(ValueError, match="a3_soft_nojs_continuous"):
         train_mod.parse_args(["--output", str(tmp_path / "bad2"), "--estimator-only", "--module-a-mode", "mg_dtdd"])
     with pytest.raises(ValueError, match="raw"):
         train_mod.parse_args([
@@ -512,6 +519,7 @@ def test_checkpoint_save_resume_exact_parity_and_report_rendering(
     assert torch.equal(pi_a, pi_b)
     assert torch.equal(t_a, t_b)
     assert torch.equal(ctrl_a.p_bar_snapshot(), ctrl_b.p_bar_snapshot())
+    assert torch.equal(ctrl_a.prev_raw_transition_snapshot(), ctrl_b.prev_raw_transition_snapshot())
     assert ctrl_a.p_bar_sha256() == ctrl_b.p_bar_sha256()
 
     full_args = train_mod.parse_args(["--output", str(tmp_path), "--estimator-only"])
@@ -522,5 +530,5 @@ def test_checkpoint_save_resume_exact_parity_and_report_rendering(
     assert rep_path.is_file()
     rep_txt = rep_path.read_text(encoding="utf-8")
     assert "NTC-BCL v2.1 Estimator-only Report" in rep_txt
-    assert "Module A A3_soft_noJS + Module B Trajectory" in rep_txt
+    assert "Module A A3_soft_noJS_continuous + Module B Trajectory" in rep_txt
     assert "D_JS=OFF" in rep_txt

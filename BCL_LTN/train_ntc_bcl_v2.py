@@ -564,9 +564,9 @@ def build_training_objects(
 def build_transition_controller(
     args: argparse.Namespace,
 ) -> Optional[Union[TransitionUpdateController, A3SoftNoJSController]]:
-    """Instantiate configured Module A controller ('mg_dtdd', 'a3_soft_nojs', or None)."""
+    """Instantiate configured Module A controller ('mg_dtdd', 'a3_soft_nojs_continuous', or None)."""
     mode = getattr(args, "module_a_mode", "none")
-    if mode == "a3_soft_nojs":
+    if mode == "a3_soft_nojs_continuous":
         cfg = A3SoftNoJSConfig(
             warmup_epochs=int(getattr(args, "warmup_epochs", 20)),
             decay_start_epoch=int(getattr(args, "a3_decay_start_epoch", 100)),
@@ -613,12 +613,15 @@ def resolve_calibration_transition_source(
     """Resolve which transition matrix ('raw' or 'effective') feeds calibrate_clean_prior()."""
     explicit = getattr(args, "prior_calibration_transition_source", None)
     mode = getattr(args, "module_a_mode", "none")
-    is_a3_soft = isinstance(controller, A3SoftNoJSController) or mode == "a3_soft_nojs"
+    is_a3_soft = (
+        isinstance(controller, A3SoftNoJSController)
+        or mode == "a3_soft_nojs_continuous"
+    )
     is_mg = isinstance(controller, TransitionUpdateController) or mode == "mg_dtdd"
     if is_a3_soft:
         if explicit is not None and explicit != "raw":
             raise ValueError(
-                "A3_soft_noJS requires --prior-calibration-transition-source raw"
+                "A3_soft_noJS_continuous requires --prior-calibration-transition-source raw"
             )
         return "raw"
     if explicit is None:
@@ -643,14 +646,16 @@ def execute_controlled_em_update(
     args: argparse.Namespace,
     controller: Optional[Union[TransitionUpdateController, A3SoftNoJSController]],
 ) -> Dict[str, object]:
-    """Run unified EM update: optional A3_soft_noJS p_bar, PiW-EstT, B2+Floor prior calibration, and blending."""
+    """Run unified EM update: optional A3_soft_noJS_continuous p_bar, PiW-EstT, B2+Floor prior calibration, and blending."""
     fit_stats = observed_fit_statistics(probs, obs_tensor)
     reference_prior = cur_prior.detach().clone()
 
     a3_diag: Optional[Dict[str, object]] = None
+    prev_raw_t: Optional[torch.Tensor] = None
     if isinstance(controller, A3SoftNoJSController):
         probs_for_est, a3_diag = controller.update_p_bar(epoch, probs)
         alpha_pi_applied, alpha_t_applied = controller.alphas_for_epoch(epoch)
+        prev_raw_t = controller.prev_raw_transition_snapshot()
     else:
         probs_for_est = probs
         if controller is None:
@@ -672,7 +677,7 @@ def execute_controlled_em_update(
 
     # Keep G3-E (controller=None, cal_source='effective', alpha=0.35) bitwise identical
     # to G4 during NORMAL by sharing exact blend_transition -> calibrate -> blend_prior order.
-    # For G3 and Estimator-only (A3_soft_noJS, cal_source='raw'), calibrate_clean_prior uses T_raw.
+    # For G3 and Estimator-only (A3_soft_noJS_continuous, cal_source='raw'), calibrate_clean_prior uses T_raw.
     new_transition = blend_transition(
         cur_transition,
         est.transition,
@@ -702,10 +707,12 @@ def execute_controlled_em_update(
         cur_transition=cur_transition,
         new_transition=new_transition,
         raw_transition=est.transition,
+        prev_raw_transition=prev_raw_t,
     )
 
     if isinstance(controller, A3SoftNoJSController):
         assert a3_diag is not None
+        controller.record_raw_transition(est.transition)
         ctrl_dict: Optional[Dict[str, object]] = {**a3_diag, **telemetry}
     elif isinstance(controller, TransitionUpdateController):
         ctrl_step = controller.observe_update(
@@ -844,15 +851,18 @@ def run_gpu_smoke(
                     restored_ctrl.p_bar_sha256() != smoke_ctrl.p_bar_sha256()
                     or restored_ctrl.last_epoch != smoke_ctrl.last_epoch
                     or restored_ctrl.step_count != smoke_ctrl.step_count
+                    or restored_ctrl.prev_raw_transition_snapshot() is None
                 ):
-                    raise RuntimeError("A3_soft_noJS state serialization round-trip mismatch in smoke")
+                    raise RuntimeError("A3_soft_noJS_continuous state serialization round-trip mismatch in smoke")
                 p_bar_np = serialized["p_bar"]
                 module_a_state_summary = {
+                    "mode": str(serialized["mode"]),
                     "initialized": bool(serialized["initialized"]),
                     "last_epoch": serialized["last_epoch"],
                     "step_count": int(serialized["step_count"]),
                     "p_bar_shape": list(p_bar_np.shape) if p_bar_np is not None else None,
                     "p_bar_sha256": smoke_ctrl.p_bar_sha256(),
+                    "has_prev_raw_transition": serialized.get("prev_raw_transition") is not None,
                     "state_roundtrip_passed": True,
                 }
             em_test = {
@@ -1069,7 +1079,9 @@ def restore_training_state_from_checkpoint(
 
     if isinstance(controller, A3SoftNoJSController):
         if "module_a_state" not in ckpt:
-            raise RuntimeError("Checkpoint missing required module_a_state for A3_soft_noJS resume")
+            raise RuntimeError(
+                "Checkpoint missing required module_a_state for A3_soft_noJS_continuous resume"
+            )
         controller.load_state_dict(ckpt["module_a_state"])
     return cur_prior, cur_transition, int(ckpt["epoch"]), int(ckpt["optimizer_updates"])
 
@@ -1181,6 +1193,7 @@ def offline_truth_and_estimator_audit(
     em_audit_rows = []
     pi_eps = 1e-12
     prev_t_hat: Optional[np.ndarray] = None
+    prev_raw_t_hat: Optional[np.ndarray] = None
     many_ids = groups["Many"]
     med_ids = groups["Medium"]
     few_ids = groups["Few"]
@@ -1206,7 +1219,13 @@ def offline_truth_and_estimator_audit(
         t_fro_prev = (
             None if prev_t_hat is None else float(np.linalg.norm(t_hat - prev_t_hat, ord="fro"))
         )
+        raw_t_fro_prev = (
+            None
+            if prev_raw_t_hat is None
+            else float(np.linalg.norm(raw_t - prev_raw_t_hat, ord="fro"))
+        )
         prev_t_hat = t_hat.copy()
+        prev_raw_t_hat = raw_t.copy()
         many_mean = float(pi_hat[many_ids].mean())
         many_sum = float(pi_hat[many_ids].sum())
         em_audit_rows.append(
@@ -1234,7 +1253,8 @@ def offline_truth_and_estimator_audit(
                 "few_to_many_prior_mass_ratio": float(pi_hat[few_ids].sum() / many_sum) if many_sum > 0 else None,
                 "few_to_medium_transition_mass_est": float(t_hat[np.ix_(few_ids, med_ids)].sum(axis=1).mean()),
                 "few_to_medium_transition_mass_true": few_to_med_true,
-                "transition_frobenius_delta_from_prev": t_fro_prev,
+                "blended_transition_frobenius_delta_from_prev": t_fro_prev,
+                "raw_transition_frobenius_delta_from_prev": raw_t_fro_prev,
             }
         )
     json_dump(output_dir / "online_em_truth_audit.json", {"rows": em_audit_rows})
@@ -1376,11 +1396,11 @@ def write_v2_report(
         if row.get("em_update") is not None
     ]
     is_a3_soft = (
-        getattr(args, "module_a_mode", "none") == "a3_soft_nojs"
+        getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous"
         or getattr(args, "estimator_only", False)
         or any(
             isinstance(stats.get("module_a"), dict)
-            and stats["module_a"].get("mode") == "a3_soft_nojs"
+            and stats["module_a"].get("mode") == "a3_soft_nojs_continuous"
             for _, stats in fit_rows
         )
     )
@@ -1427,11 +1447,11 @@ def write_v2_report(
         )
     if is_a3_soft:
         module_a_line = (
-            f"- Module A (`a3_soft_nojs`, D_JS=OFF): Ep `{args.warmup_epochs}` direct p_bar init -> "
+            f"- Module A (`a3_soft_nojs_continuous`, D_JS=OFF): Ep `{args.warmup_epochs}` direct p_bar init -> "
             f"rho_t(`{getattr(args, 'a3_rho_base', 0.20)}`->`{getattr(args, 'a3_rho_min', 0.02)}`->`{getattr(args, 'a3_rho_post_freeze', 0.0)}`) "
             f"| independent `alpha_pi={getattr(args, 'a3_alpha_pi', 0.35)}` "
             f"| `alpha_T` (`{getattr(args, 'a3_alpha_t_base', 0.35)}`->`{getattr(args, 'a3_alpha_t_min', 0.05)}`->`{getattr(args, 'a3_alpha_t_post_freeze', 0.0)}` "
-            f"across Ep `{getattr(args, 'a3_decay_start_epoch', 100)}..{getattr(args, 'a3_decay_end_epoch', 160)}`, T frozen after Ep `{getattr(args, 'a3_decay_end_epoch', 160)}`). "
+            f"across Ep `{getattr(args, 'a3_decay_start_epoch', 100)}..{getattr(args, 'a3_decay_end_epoch', 160)}`, blended T frozen after Ep `{getattr(args, 'a3_decay_end_epoch', 160)}`; T_raw still updated from pi_ref and calibrated). "
             f"G5 / FC-CC / CNW: OFF."
         )
     elif is_g4:
@@ -1447,7 +1467,7 @@ def write_v2_report(
     else:
         module_a_line = "- No DEATG, no temporal probability smoothing, and no epoch-based transition freeze; fit statistics are diagnostics only."
     blend_desc = (
-        f"alpha_pi={getattr(args, 'a3_alpha_pi', 0.35)}, alpha_T=A3_soft_noJS(t)"
+        f"alpha_pi={getattr(args, 'a3_alpha_pi', 0.35)}, alpha_T=A3_soft_noJS_continuous(t)"
         if is_a3_soft
         else f"transition blend={args.transition_blend}"
     )
@@ -1501,16 +1521,18 @@ def write_v2_report(
         lines.append("")
     elif ctrl_rows and is_a3_soft:
         lines.extend([
-            "## Module A A3_soft_noJS + Module B Trajectory",
+            "## Module A A3_soft_noJS_continuous + Module B Trajectory",
             "",
-            "| Epoch | Phase | rho_t | p_bar Fro Delta | alpha_pi | alpha_T | T Fro Delta | pi L1 Delta | B2 L1 Delta | KKT Res | FW Gap | Floor Active | obs_Few/Many | obs_Few->Med |",
-            "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Epoch | Phase | rho_t | p_bar Fro Delta | alpha_pi | alpha_T | Blended T Fro Delta | Raw T Fro Delta | pi L1 Delta | B2 L1 Delta | KKT Res | FW Gap | Floor Active | obs_Few/Many | obs_Few->Med |",
+            "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
         for epoch, ma, pc, _smin, _smed in ctrl_rows:
             pc_d = pc or {}
             kkt_s = f"{pc_d['kkt_residual']:.2e}" if "kkt_residual" in pc_d else "-"
             fw_s = f"{pc_d['frank_wolfe_gap']:.2e}" if "frank_wolfe_gap" in pc_d else "-"
             fl_s = str(pc_d.get("active_floor_count", "-"))
+            raw_fro = ma.get("raw_transition_frobenius_delta")
+            raw_fro_s = f"{raw_fro:.6f}" if raw_fro is not None else "-"
             fm_val = ma.get("obs_proxy_few_to_many_prior_mean_ratio")
             fm_s = f"{fm_val:.4f}" if fm_val is not None else "-"
             f2m_val = ma.get("obs_proxy_few_to_medium_transition_mass")
@@ -1518,8 +1540,8 @@ def write_v2_report(
             lines.append(
                 f"| {epoch} | {ma['alpha_t_phase']} | {ma['rho_t_applied']:.4f} | "
                 f"{ma['p_bar_step_fro_delta']:.6f} | {ma['alpha_pi_scheduled']:.2f} | "
-                f"{ma['alpha_t_scheduled']:.4f} | {ma['transition_frobenius_delta']:.6f} | "
-                f"{ma['prior_l1_delta']:.6f} | {ma['calibration_prior_l1_delta']:.6f} | "
+                f"{ma['alpha_t_scheduled']:.4f} | {ma['blended_transition_frobenius_delta']:.6f} | "
+                f"{raw_fro_s} | {ma['prior_l1_delta']:.6f} | {ma['calibration_prior_l1_delta']:.6f} | "
                 f"{kkt_s} | {fw_s} | {fl_s} | {fm_s} | {f2m_s} |"
             )
         lines.append("")
@@ -1553,13 +1575,23 @@ def write_v2_report(
                 f"pi Few/Many (mass/mean ratio): `{fm_mass:.4f}` / `{fm_mean:.4f}`"
             )
         post160_deltas = [
-            float(r["transition_frobenius_delta_from_prev"])
+            float(r["blended_transition_frobenius_delta_from_prev"])
             for r in diag_summary["em_audit_rows"]
-            if int(r["epoch"]) > 160 and r.get("transition_frobenius_delta_from_prev") is not None
+            if int(r["epoch"]) > 160 and r.get("blended_transition_frobenius_delta_from_prev") is not None
+        ]
+        post160_raw_deltas = [
+            float(r["raw_transition_frobenius_delta_from_prev"])
+            for r in diag_summary["em_audit_rows"]
+            if int(r["epoch"]) > 160 and r.get("raw_transition_frobenius_delta_from_prev") is not None
         ]
         if post160_deltas:
+            raw_post160_str = (
+                f" | max `||T_raw^(t) - T_raw^(t-5)||_F`: `{max(post160_raw_deltas):.6e}`"
+                if post160_raw_deltas
+                else ""
+            )
             extra_truth_lines.append(
-                f"- Post-Epoch-160 max `||T_t - T_{{t-5}}||_F`: `{max(post160_deltas):.6e}`"
+                f"- Post-Epoch-160 max blended `||T_t - T_{{t-5}}||_F`: `{max(post160_deltas):.6e}`{raw_post160_str}"
             )
         lines.extend([
             "",
@@ -1745,9 +1777,9 @@ def train_v2(args: argparse.Namespace) -> None:
             "g5_cc_few_count_threshold": g5_cfg.cc_few_count_threshold,
         },
     }
-    if getattr(args, "module_a_mode", "none") == "a3_soft_nojs":
+    if getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous":
         provenance["hyperparams"]["module_a_config"] = {
-            "controller": "A3_soft_noJS",
+            "controller": "A3_soft_noJS_continuous",
             "d_js_enabled": False,
             "warmup_epochs": args.warmup_epochs,
             "decay_start_epoch": getattr(args, "a3_decay_start_epoch", 100),
@@ -1949,17 +1981,21 @@ def train_v2(args: argparse.Namespace) -> None:
                 snap_path = em_dir / f"epoch_{epoch:03d}.npz"
                 telemetry = upd["telemetry"]
                 snap_extra: Dict[str, object] = {
-                    "transition_frobenius_delta": np.asarray(
-                        telemetry["transition_frobenius_delta"], dtype=np.float64
+                    "blended_transition_frobenius_delta": np.asarray(
+                        telemetry["blended_transition_frobenius_delta"], dtype=np.float64
                     ),
                     "prior_l1_delta": np.asarray(telemetry["prior_l1_delta"], dtype=np.float64),
                     "calibration_prior_l1_delta": np.asarray(
                         telemetry["calibration_prior_l1_delta"], dtype=np.float64
                     ),
                 }
+                if telemetry.get("raw_transition_frobenius_delta") is not None:
+                    snap_extra["raw_transition_frobenius_delta"] = np.asarray(
+                        telemetry["raw_transition_frobenius_delta"], dtype=np.float64
+                    )
                 if (
                     upd["module_a"] is not None
-                    and upd["module_a"].get("mode") == "a3_soft_nojs"
+                    and upd["module_a"].get("mode") == "a3_soft_nojs_continuous"
                 ):
                     snap_extra["rho_t_applied"] = np.asarray(
                         upd["module_a"]["rho_t_applied"], dtype=np.float64
@@ -2044,7 +2080,11 @@ def train_v2(args: argparse.Namespace) -> None:
                     "blended_prior_max": float(cur_prior.max().item()),
                     "prior_update_delta": prior_delta,
                     "transition_update_delta": trans_delta,
-                    "transition_frobenius_delta": float(telemetry["transition_frobenius_delta"]),
+                    "blended_transition_frobenius_delta": float(
+                        telemetry["blended_transition_frobenius_delta"]
+                    ),
+                    "blended_transition_frozen": bool(telemetry["blended_transition_frozen"]),
+                    "raw_transition_frobenius_delta": telemetry["raw_transition_frobenius_delta"],
                     "prior_l1_delta": float(telemetry["prior_l1_delta"]),
                     "calibration_prior_l1_delta": float(telemetry["calibration_prior_l1_delta"]),
                     "snapshot_path": str(snap_path),
@@ -2053,11 +2093,17 @@ def train_v2(args: argparse.Namespace) -> None:
                 ctrl_note = ""
                 if upd["module_a"] is not None:
                     ma = upd["module_a"]
-                    if ma.get("mode") == "a3_soft_nojs":
+                    if ma.get("mode") == "a3_soft_nojs_continuous":
+                        raw_d_s = (
+                            f"{ma['raw_transition_frobenius_delta']:.5f}"
+                            if ma.get("raw_transition_frobenius_delta") is not None
+                            else "-"
+                        )
                         ctrl_note = (
-                            f" a3_soft_nojs({ma['alpha_t_phase']} rho={ma['rho_t_applied']:.4f}"
+                            f" a3_soft_nojs_continuous({ma['alpha_t_phase']} rho={ma['rho_t_applied']:.4f}"
                             f" p_bar_d={ma['p_bar_step_fro_delta']:.5f} a_pi={upd['alpha_pi_applied']:.2f}"
-                            f" a_T={upd['alpha_t_applied']:.4f} T_fro_d={ma['transition_frobenius_delta']:.5f})"
+                            f" a_T={upd['alpha_t_applied']:.4f} T_blend_d={ma['blended_transition_frobenius_delta']:.5f}"
+                            f" T_raw_d={raw_d_s})"
                         )
                     else:
                         ctrl_note = (
@@ -2305,7 +2351,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--estimator-only",
         action="store_true",
-        help="Enable unified NTC-BCL v2.1 Estimator-only preset (PiW-EstT + Hellinger B2 lambda=1 + Safe Floor m_min=5 + A3_soft_noJS + G5 OFF).",
+        help="Enable unified NTC-BCL v2.1 Estimator-only preset (PiW-EstT + Hellinger B2 lambda=1 + Safe Floor m_min=5 + A3_soft_noJS_continuous + G5 OFF).",
     )
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument("--warmup-epochs", type=int, default=20)
@@ -2337,7 +2383,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--prototype-input-mode", choices=("direction", "raw"), default="direction")
     parser.add_argument(
         "--module-a-mode",
-        choices=("none", "mg_dtdd", "a3_soft_nojs"),
+        choices=("none", "mg_dtdd", "a3_soft_nojs_continuous"),
         default="none",
         action=_ExplicitStrAction,
     )
@@ -2376,19 +2422,24 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     if args.estimator_only:
         if args.g5_mode != "off":
             raise ValueError("Estimator-only mode forbids enabling G5 (--g5-mode must be off)")
-        if getattr(args, "_module_a_mode_explicit", False) and args.module_a_mode != "a3_soft_nojs":
-            raise ValueError("Estimator-only mode requires --module-a-mode a3_soft_nojs")
+        if (
+            getattr(args, "_module_a_mode_explicit", False)
+            and args.module_a_mode != "a3_soft_nojs_continuous"
+        ):
+            raise ValueError(
+                "Estimator-only mode requires --module-a-mode a3_soft_nojs_continuous"
+            )
         if (
             getattr(args, "_prior_calibration_transition_source_explicit", False)
             and args.prior_calibration_transition_source != "raw"
         ):
             raise ValueError("Estimator-only mode requires --prior-calibration-transition-source raw")
-        args.module_a_mode = "a3_soft_nojs"
+        args.module_a_mode = "a3_soft_nojs_continuous"
         args.prior_calibration_transition_source = "raw"
         if not getattr(args, "_prior_min_count_explicit", False):
             args.prior_min_count = 5.0
-    if args.module_a_mode == "a3_soft_nojs" and args.g5_mode != "off":
-        raise ValueError("A3_soft_noJS Estimator-only mode requires --g5-mode off")
+    if args.module_a_mode == "a3_soft_nojs_continuous" and args.g5_mode != "off":
+        raise ValueError("A3_soft_noJS_continuous Estimator-only mode requires --g5-mode off")
     return args
 
 

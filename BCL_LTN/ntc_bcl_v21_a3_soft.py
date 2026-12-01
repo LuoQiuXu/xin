@@ -1,8 +1,10 @@
-"""Module A A3_soft_noJS temporal estimator stabilization and step telemetry.
+"""Module A A3_soft_noJS_continuous temporal estimator stabilization and step telemetry.
 
-Implements the audited v2.1 Estimator-only temporal smoothing and transition
-blend schedule approved on branch
-``research/ntc-bcl-v21-estimator-only-integration-20261201``:
+Implements the audited v2.1 Estimator-only continuous temporal smoothing and
+transition blend schedule finalized as ``A3_soft_noJS_continuous`` on branch
+``research/ntc-bcl-v21-estimator-only-integration-20261201`` (a distinct
+continuous cosine + post-Ep160 freeze variant rather than a reproduction of the
+discrete 4-checkpoint ``task-886`` ``A3_soft`` probe):
 
 1. Probability-level temporal anchor ``p_bar`` on balanced EMA predictions
    ``p_bal = softmax(z_EMA)``:
@@ -17,7 +19,11 @@ blend schedule approved on branch
    - Transition matrix ``T`` uses ``alpha_T(t) = 0.35`` for ``t <= 100``,
      cosine decay ``0.05 + 0.30 * (1 + cos(pi * (t - 100) / 60)) / 2`` for
      ``100 < t <= 160`` (endpoint ``0.05`` at Epoch 160), and ``0.0`` after 160
-     (freezing ``T`` strictly from Epoch 165 onward).
+     (freezing blended ``T`` consumed by Forward Correction strictly from Epoch 165 onward).
+   - Note: after Epoch 160, ``p_bar`` and blended ``T`` remain strictly frozen
+     (``blended_transition_frozen=True``), while ``T_raw`` is still recomputed
+     from the updated ``pi_ref`` for ``calibrate_clean_prior()`` and tracked
+     explicitly via ``raw_transition_frobenius_delta``.
 3. ``D_JS`` sample drift weighting, ``g_i`` gating, Kish ESS, and G5 sample
    weights are all strictly OFF.
 """
@@ -80,7 +86,7 @@ def _normalize_balanced_probs(p_bal: torch.Tensor, *, eps: float) -> torch.Tenso
 
 @dataclass(frozen=True)
 class A3SoftNoJSConfig:
-    """Hyperparameters for A3_soft_noJS temporal anchoring and T blend decay."""
+    """Hyperparameters for A3_soft_noJS_continuous temporal anchoring and T blend decay."""
 
     warmup_epochs: int = 20
     decay_start_epoch: int = 100
@@ -124,11 +130,12 @@ class A3SoftNoJSConfig:
 
 
 class A3SoftNoJSController:
-    """Stateful single-pass controller for A3_soft_noJS p_bar and (alpha_pi, alpha_T)."""
+    """Stateful single-pass controller for A3_soft_noJS_continuous p_bar, T_raw history, and (alpha_pi, alpha_T)."""
 
     def __init__(self, config: Optional[A3SoftNoJSConfig] = None) -> None:
         self.config: A3SoftNoJSConfig = config or A3SoftNoJSConfig()
         self._p_bar: Optional[torch.Tensor] = None
+        self._prev_raw_transition: Optional[torch.Tensor] = None
         self.last_epoch: Optional[int] = None
         self.step_count: int = 0
 
@@ -139,6 +146,18 @@ class A3SoftNoJSController:
     def p_bar_snapshot(self) -> Optional[torch.Tensor]:
         """Return detached float64 CPU copy of current p_bar if initialized."""
         return None if self._p_bar is None else self._p_bar.detach().clone()
+
+    def prev_raw_transition_snapshot(self) -> Optional[torch.Tensor]:
+        """Return detached float64 CPU copy of previous T_raw if recorded."""
+        return None if self._prev_raw_transition is None else self._prev_raw_transition.detach().clone()
+
+    @torch.no_grad()
+    def record_raw_transition(self, raw_transition: torch.Tensor) -> None:
+        """Store T_raw from the latest EM step for computing Delta T_raw on the next step."""
+        raw_t = raw_transition.detach().to(device=torch.device("cpu"), dtype=torch.float64)
+        if raw_t.ndim != 2 or raw_t.shape[0] != raw_t.shape[1] or not bool(torch.isfinite(raw_t).all()):
+            raise ValueError("raw_transition must be a finite square [K, K] matrix")
+        self._prev_raw_transition = raw_t.clone()
 
     def p_bar_sha256(self) -> Optional[str]:
         if self._p_bar is None:
@@ -194,7 +213,7 @@ class A3SoftNoJSController:
         if self._p_bar is None:
             if ep < int(self.config.warmup_epochs):
                 raise ValueError(
-                    f"Initial A3_soft_noJS EM update epoch {ep} precedes warmup_epochs={self.config.warmup_epochs}"
+                    f"Initial A3_soft_noJS_continuous EM update epoch {ep} precedes warmup_epochs={self.config.warmup_epochs}"
                 )
             p_bar_new = p_now.clone()
             initialized_directly = True
@@ -232,7 +251,7 @@ class A3SoftNoJSController:
         self.step_count += 1
 
         diag: Dict[str, object] = {
-            "mode": "a3_soft_nojs",
+            "mode": "a3_soft_nojs_continuous",
             "d_js_enabled": False,
             "epoch": ep,
             "step_index": self.step_count,
@@ -242,7 +261,7 @@ class A3SoftNoJSController:
             "alpha_pi_scheduled": alpha_pi,
             "alpha_t_scheduled": float(alpha_t),
             "alpha_t_phase": alpha_t_phase,
-            "t_frozen": bool(alpha_t == 0.0),
+            "blended_t_scheduled_freeze": bool(alpha_t == 0.0),
             "p_bar_frozen": bool(not initialized_directly and rho_t == 0.0),
             "p_bar_step_fro_delta": step_fro,
             "p_bar_step_max_abs_delta": step_max_abs,
@@ -254,19 +273,24 @@ class A3SoftNoJSController:
         return p_bar_new.to(device=p_bal.device, dtype=torch.float64), diag
 
     def state_dict(self) -> Dict[str, object]:
-        """Serialize complete controller state including float64 p_bar."""
+        """Serialize complete controller state including float64 p_bar and prev_raw_transition."""
         return {
-            "mode": "a3_soft_nojs",
+            "mode": "a3_soft_nojs_continuous",
             "config": asdict(self.config),
             "initialized": self.initialized,
             "last_epoch": self.last_epoch,
             "step_count": int(self.step_count),
             "p_bar": None if self._p_bar is None else self._p_bar.cpu().numpy().copy(),
+            "prev_raw_transition": (
+                None
+                if self._prev_raw_transition is None
+                else self._prev_raw_transition.cpu().numpy().copy()
+            ),
         }
 
     def load_state_dict(self, state: Dict[str, object]) -> None:
         """Restore controller state exactly from state_dict()."""
-        if not isinstance(state, dict) or state.get("mode") != "a3_soft_nojs":
+        if not isinstance(state, dict) or state.get("mode") != "a3_soft_nojs_continuous":
             raise ValueError("Invalid state_dict for A3SoftNoJSController")
         saved_cfg = A3SoftNoJSConfig(**dict(state["config"]))
         if saved_cfg != self.config:
@@ -276,7 +300,7 @@ class A3SoftNoJSController:
         raw_p_bar = state.get("p_bar")
         if bool(state.get("initialized", False)):
             if raw_p_bar is None:
-                raise ValueError("Initialized A3SoftNoJS state_dict is missing p_bar")
+                raise ValueError("Initialized A3SoftNoJSController state_dict is missing p_bar")
             tensor_p = torch.as_tensor(np.asarray(raw_p_bar, dtype=np.float64), dtype=torch.float64)
             if (
                 tensor_p.ndim != 2
@@ -290,8 +314,20 @@ class A3SoftNoJSController:
             self._p_bar = tensor_p.detach().clone()
         else:
             if raw_p_bar is not None:
-                raise ValueError("Uninitialized A3SoftNoJS state_dict unexpectedly carries p_bar")
+                raise ValueError("Uninitialized A3SoftNoJSController state_dict unexpectedly carries p_bar")
             self._p_bar = None
+        raw_prev_t = state.get("prev_raw_transition")
+        if raw_prev_t is None:
+            self._prev_raw_transition = None
+        else:
+            tensor_rt = torch.as_tensor(np.asarray(raw_prev_t, dtype=np.float64), dtype=torch.float64)
+            if (
+                tensor_rt.ndim != 2
+                or tensor_rt.shape[0] != tensor_rt.shape[1]
+                or not bool(torch.isfinite(tensor_rt).all())
+            ):
+                raise ValueError("Invalid serialized prev_raw_transition tensor in state_dict")
+            self._prev_raw_transition = tensor_rt.detach().clone()
         last_ep = state.get("last_epoch")
         self.last_epoch = None if last_ep is None else int(last_ep)
         self.step_count = int(state.get("step_count", 0))
@@ -308,6 +344,7 @@ def compute_em_step_telemetry(
     cur_transition: torch.Tensor,
     new_transition: torch.Tensor,
     raw_transition: torch.Tensor,
+    prev_raw_transition: Optional[torch.Tensor] = None,
 ) -> Dict[str, object]:
     """Compute truth-free EM update deltas and observed-count proxy summaries."""
     cur_p = cur_prior.detach().to(dtype=torch.float64, device="cpu")
@@ -323,6 +360,10 @@ def compute_em_step_telemetry(
     p_diff = new_p - cur_p
     cal_diff = cal_p - em_p
     t_fro = float(torch.linalg.norm(t_diff, ord="fro").item())
+    raw_t_fro: Optional[float] = None
+    if prev_raw_transition is not None:
+        prev_rt = prev_raw_transition.detach().to(dtype=torch.float64, device="cpu")
+        raw_t_fro = float(torch.linalg.norm(raw_t - prev_rt, ord="fro").item())
 
     # Truth-free observed-frequency proxy groups strictly computed from public observed TRAIN counts.
     many_mask = obs_c >= 100.0
@@ -346,9 +387,10 @@ def compute_em_step_telemetry(
             obs_few_to_med_raw_mass = float(raw_t[few_mask][:, med_mask].sum(dim=1).mean().item())
 
     return {
-        "transition_frobenius_delta": t_fro,
-        "transition_max_abs_delta": float(t_diff.abs().max().item()),
-        "transition_frozen": bool(t_fro == 0.0),
+        "blended_transition_frobenius_delta": t_fro,
+        "blended_transition_max_abs_delta": float(t_diff.abs().max().item()),
+        "blended_transition_frozen": bool(t_fro == 0.0),
+        "raw_transition_frobenius_delta": raw_t_fro,
         "prior_l1_delta": float(p_diff.abs().sum().item()),
         "prior_l2_delta": float(torch.linalg.norm(p_diff, ord=2).item()),
         "prior_max_abs_delta": float(p_diff.abs().max().item()),
