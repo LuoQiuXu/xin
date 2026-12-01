@@ -36,7 +36,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -78,6 +78,11 @@ from BCL_LTN.mg_dtdd_detector import (
     MGDTDDConfig,
     TransitionControllerConfig,
     TransitionUpdateController,
+)
+from BCL_LTN.ntc_bcl_v21_a3_soft import (
+    A3SoftNoJSConfig,
+    A3SoftNoJSController,
+    compute_em_step_telemetry,
 )
 from BCL_LTN.ntc_bcl_v2_losses import (
     EMATeacher,
@@ -556,9 +561,26 @@ def build_training_objects(
     return model, ema_teacher, correction, contrastive, optimizer, init_prior, init_transition
 
 
-def build_transition_controller(args: argparse.Namespace) -> Optional[TransitionUpdateController]:
-    """Instantiate MG-DTDD + independent T update controller when G4 mode is enabled."""
-    if getattr(args, "module_a_mode", "none") != "mg_dtdd":
+def build_transition_controller(
+    args: argparse.Namespace,
+) -> Optional[Union[TransitionUpdateController, A3SoftNoJSController]]:
+    """Instantiate configured Module A controller ('mg_dtdd', 'a3_soft_nojs', or None)."""
+    mode = getattr(args, "module_a_mode", "none")
+    if mode == "a3_soft_nojs":
+        cfg = A3SoftNoJSConfig(
+            warmup_epochs=int(getattr(args, "warmup_epochs", 20)),
+            decay_start_epoch=int(getattr(args, "a3_decay_start_epoch", 100)),
+            decay_end_epoch=int(getattr(args, "a3_decay_end_epoch", 160)),
+            base_rho=float(getattr(args, "a3_rho_base", 0.20)),
+            min_rho=float(getattr(args, "a3_rho_min", 0.02)),
+            post_freeze_rho=float(getattr(args, "a3_rho_post_freeze", 0.0)),
+            base_alpha_pi=float(getattr(args, "a3_alpha_pi", 0.35)),
+            base_alpha_t=float(getattr(args, "a3_alpha_t_base", 0.35)),
+            min_alpha_t=float(getattr(args, "a3_alpha_t_min", 0.05)),
+            post_freeze_alpha_t=float(getattr(args, "a3_alpha_t_post_freeze", 0.0)),
+        )
+        return A3SoftNoJSController(cfg)
+    if mode != "mg_dtdd":
         return None
     det_cfg = MGDTDDConfig(
         f_top20_threshold=args.mg_f_top20_threshold,
@@ -586,11 +608,19 @@ def build_transition_controller(args: argparse.Namespace) -> Optional[Transition
 
 def resolve_calibration_transition_source(
     args: argparse.Namespace,
-    controller: Optional[TransitionUpdateController] = None,
+    controller: Optional[Union[TransitionUpdateController, A3SoftNoJSController]] = None,
 ) -> str:
     """Resolve which transition matrix ('raw' or 'effective') feeds calibrate_clean_prior()."""
     explicit = getattr(args, "prior_calibration_transition_source", None)
-    is_mg = controller is not None or getattr(args, "module_a_mode", "none") == "mg_dtdd"
+    mode = getattr(args, "module_a_mode", "none")
+    is_a3_soft = isinstance(controller, A3SoftNoJSController) or mode == "a3_soft_nojs"
+    is_mg = isinstance(controller, TransitionUpdateController) or mode == "mg_dtdd"
+    if is_a3_soft:
+        if explicit is not None and explicit != "raw":
+            raise ValueError(
+                "A3_soft_noJS requires --prior-calibration-transition-source raw"
+            )
+        return "raw"
     if explicit is None:
         return "effective" if is_mg else "raw"
     if is_mg and explicit != "effective":
@@ -611,13 +641,26 @@ def execute_controlled_em_update(
     cur_prior: torch.Tensor,
     cur_transition: torch.Tensor,
     args: argparse.Namespace,
-    controller: Optional[TransitionUpdateController],
+    controller: Optional[Union[TransitionUpdateController, A3SoftNoJSController]],
 ) -> Dict[str, object]:
-    """Run PiW-EstT, optional MG-DTDD T control, raw/effective T prior calibration, and blending."""
+    """Run unified EM update: optional A3_soft_noJS p_bar, PiW-EstT, B2+Floor prior calibration, and blending."""
     fit_stats = observed_fit_statistics(probs, obs_tensor)
     reference_prior = cur_prior.detach().clone()
+
+    a3_diag: Optional[Dict[str, object]] = None
+    if isinstance(controller, A3SoftNoJSController):
+        probs_for_est, a3_diag = controller.update_p_bar(epoch, probs)
+        alpha_pi_applied, alpha_t_applied = controller.alphas_for_epoch(epoch)
+    else:
+        probs_for_est = probs
+        if controller is None:
+            alpha_pi_applied = float(args.transition_blend)
+            alpha_t_applied = float(args.transition_blend)
+        else:
+            alpha_pi_applied, alpha_t_applied = controller.current_alphas()
+
     est = estimate_anchored_transition_and_prior(
-        probs,
+        probs_for_est,
         obs_tensor,
         confidence_power=args.confidence_power,
         shrinkage_mass=args.shrinkage_mass,
@@ -626,14 +669,10 @@ def execute_controlled_em_update(
     )
 
     cal_source = resolve_calibration_transition_source(args, controller)
-    if controller is None:
-        alpha_pi_applied = float(args.transition_blend)
-        alpha_t_applied = float(args.transition_blend)
-    else:
-        alpha_pi_applied, alpha_t_applied = controller.current_alphas()
 
     # Keep G3-E (controller=None, cal_source='effective', alpha=0.35) bitwise identical
     # to G4 during NORMAL by sharing exact blend_transition -> calibrate -> blend_prior order.
+    # For G3 and Estimator-only (A3_soft_noJS, cal_source='raw'), calibrate_clean_prior uses T_raw.
     new_transition = blend_transition(
         cur_transition,
         est.transition,
@@ -654,9 +693,21 @@ def execute_controlled_em_update(
         calibrated_prior,
         blend_alpha=alpha_pi_applied,
     )
-    if controller is None:
-        ctrl_dict = None
-    else:
+    telemetry = compute_em_step_telemetry(
+        observed_counts=observed_counts_tensor,
+        cur_prior=cur_prior,
+        new_prior=new_prior,
+        raw_em_prior=est.clean_prior,
+        calibrated_prior=calibrated_prior,
+        cur_transition=cur_transition,
+        new_transition=new_transition,
+        raw_transition=est.transition,
+    )
+
+    if isinstance(controller, A3SoftNoJSController):
+        assert a3_diag is not None
+        ctrl_dict: Optional[Dict[str, object]] = {**a3_diag, **telemetry}
+    elif isinstance(controller, TransitionUpdateController):
         ctrl_step = controller.observe_update(
             epoch=epoch,
             f_top20=float(fit_stats["f_top20"]),
@@ -668,6 +719,8 @@ def execute_controlled_em_update(
             alpha_t_applied=alpha_t_applied,
         )
         ctrl_dict = asdict(ctrl_step)
+    else:
+        ctrl_dict = None
 
     calibrated_noise_rate = float(
         1.0 - (calibrated_prior * calibration_transition.diag()).sum().item()
@@ -685,6 +738,7 @@ def execute_controlled_em_update(
         "new_transition": new_transition,
         "alpha_pi_applied": alpha_pi_applied,
         "alpha_t_applied": alpha_t_applied,
+        "telemetry": telemetry,
         "module_a": ctrl_dict,
     }
 
@@ -741,6 +795,7 @@ def run_gpu_smoke(
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         elapsed = time.perf_counter() - t0
+        peak_gpu_mem = int(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else 0
         proto_unchanged = state_dict_sha256(model.prototype_mlp.state_dict()) == proto_before
         expected_calls = {
             "backbone": 1,
@@ -780,13 +835,38 @@ def run_gpu_smoke(
             health = measure_prototype_and_classifier_health(
                 model.classifier.weight, model.prototype_mlp
             )
+            module_a_state_summary = None
+            if isinstance(smoke_ctrl, A3SoftNoJSController):
+                serialized = smoke_ctrl.state_dict()
+                restored_ctrl = A3SoftNoJSController(smoke_ctrl.config)
+                restored_ctrl.load_state_dict(serialized)
+                if (
+                    restored_ctrl.p_bar_sha256() != smoke_ctrl.p_bar_sha256()
+                    or restored_ctrl.last_epoch != smoke_ctrl.last_epoch
+                    or restored_ctrl.step_count != smoke_ctrl.step_count
+                ):
+                    raise RuntimeError("A3_soft_noJS state serialization round-trip mismatch in smoke")
+                p_bar_np = serialized["p_bar"]
+                module_a_state_summary = {
+                    "initialized": bool(serialized["initialized"]),
+                    "last_epoch": serialized["last_epoch"],
+                    "step_count": int(serialized["step_count"]),
+                    "p_bar_shape": list(p_bar_np.shape) if p_bar_np is not None else None,
+                    "p_bar_sha256": smoke_ctrl.p_bar_sha256(),
+                    "state_roundtrip_passed": True,
+                }
             em_test = {
                 "raw_em_noise_rate": est.estimated_noise_rate,
                 "calibrated_noise_rate": upd["calibrated_noise_rate"],
                 "calibration_transition_source": upd["calibration_transition_source"],
                 "alpha_pi_applied": upd["alpha_pi_applied"],
                 "alpha_t_applied": upd["alpha_t_applied"],
+                "anchor_support_min": float(est.anchor_support.min().item()),
+                "anchor_support_median": float(est.anchor_support.median().item()),
+                "anchor_support_max": float(est.anchor_support.max().item()),
+                "telemetry": upd["telemetry"],
                 "module_a": upd["module_a"],
+                "module_a_state_summary": module_a_state_summary,
                 "student_state_sha256": state_dict_sha256(model.state_dict()),
                 "ema_state_sha256": state_dict_sha256(ema_teacher.model.state_dict()),
                 "em_iterations": est.iterations,
@@ -811,6 +891,7 @@ def run_gpu_smoke(
             "actual_calls": sgd_calls,
             "prototype_state_unchanged": proto_unchanged,
             "seconds": elapsed,
+            "peak_gpu_memory_bytes": peak_gpu_mem,
             "em_check": em_test,
             **step,
         }
@@ -917,40 +998,41 @@ def save_checkpoint(
     epoch: int,
     updates: int,
     provenance: Dict[str, object],
+    module_a_state: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
     model_state = model.state_dict()
     ema_state = ema_teacher.model.state_dict()
     model_sha = state_dict_sha256(model_state)
     ema_sha = state_dict_sha256(ema_state)
+    payload: Dict[str, object] = {
+        "epoch": epoch,
+        "seed": SEED,
+        "model_state": model_state,
+        "model_state_sha256": model_sha,
+        "ema_model_state": ema_state,
+        "ema_state_sha256": ema_sha,
+        "ema_meta": {
+            "decay": ema_teacher.decay,
+            "warmup_ramp": ema_teacher.warmup_ramp,
+            "num_updates": ema_teacher.num_updates,
+        },
+        "estimated_clean_prior": prior.cpu().numpy(),
+        "estimated_transition": transition.cpu().numpy(),
+        "optimizer_state": optimizer.state_dict(),
+        "optimizer_updates": updates,
+        "rng_state": {
+            "python": random.getstate(),
+            "numpy": np.random.get_state(),
+            "torch": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+        },
+        "loader_generator_state": generator.get_state(),
+        "provenance": provenance,
+    }
+    if module_a_state is not None:
+        payload["module_a_state"] = module_a_state
     with path.open("xb") as stream:
-        torch.save(
-            {
-                "epoch": epoch,
-                "seed": SEED,
-                "model_state": model_state,
-                "model_state_sha256": model_sha,
-                "ema_model_state": ema_state,
-                "ema_state_sha256": ema_sha,
-                "ema_meta": {
-                    "decay": ema_teacher.decay,
-                    "warmup_ramp": ema_teacher.warmup_ramp,
-                    "num_updates": ema_teacher.num_updates,
-                },
-                "estimated_clean_prior": prior.cpu().numpy(),
-                "estimated_transition": transition.cpu().numpy(),
-                "optimizer_state": optimizer.state_dict(),
-                "optimizer_updates": updates,
-                "rng_state": {
-                    "python": random.getstate(),
-                    "numpy": np.random.get_state(),
-                    "torch": torch.get_rng_state(),
-                    "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
-                },
-                "loader_generator_state": generator.get_state(),
-                "provenance": provenance,
-            },
-            stream,
-        )
+        torch.save(payload, stream)
     return {
         "epoch": epoch,
         "path": str(path),
@@ -958,6 +1040,38 @@ def save_checkpoint(
         "model_state_sha256": model_sha,
         "ema_state_sha256": ema_sha,
     }
+
+
+def restore_training_state_from_checkpoint(
+    checkpoint_path: Path,
+    *,
+    model: BCLCIFARModel,
+    ema_teacher: EMATeacher,
+    optimizer: torch.optim.Optimizer,
+    generator: torch.Generator,
+    correction: EstimatedTransitionForwardCorrection,
+    device: torch.device,
+    controller: Optional[Union[TransitionUpdateController, A3SoftNoJSController]] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, int, int]:
+    """Restore model, EMA, optimizer, buffers, and Module A state from a saved checkpoint."""
+    ckpt = safe_torch_load(checkpoint_path, torch.device("cpu"))
+    model.load_state_dict(ckpt["model_state"], strict=True)
+    ema_teacher.model.load_state_dict(ckpt["ema_model_state"], strict=True)
+    ema_meta = ckpt.get("ema_meta", {})
+    if "num_updates" in ema_meta:
+        ema_teacher.num_updates = int(ema_meta["num_updates"])
+    optimizer.load_state_dict(ckpt["optimizer_state"])
+    generator.set_state(ckpt["loader_generator_state"])
+
+    cur_prior = torch.as_tensor(ckpt["estimated_clean_prior"], dtype=torch.float64)
+    cur_transition = torch.as_tensor(ckpt["estimated_transition"], dtype=torch.float64)
+    correction.update_transition_and_prior(cur_prior.to(device), cur_transition.to(device))
+
+    if isinstance(controller, A3SoftNoJSController):
+        if "module_a_state" not in ckpt:
+            raise RuntimeError("Checkpoint missing required module_a_state for A3_soft_noJS resume")
+        controller.load_state_dict(ckpt["module_a_state"])
+    return cur_prior, cur_transition, int(ckpt["epoch"]), int(ckpt["optimizer_updates"])
 
 
 def compute_subset_diagnostics(
@@ -1066,6 +1180,11 @@ def offline_truth_and_estimator_audit(
 
     em_audit_rows = []
     pi_eps = 1e-12
+    prev_t_hat: Optional[np.ndarray] = None
+    many_ids = groups["Many"]
+    med_ids = groups["Medium"]
+    few_ids = groups["Few"]
+    few_to_med_true = float(true_t[np.ix_(few_ids, med_ids)].sum(axis=1).mean())
     for snap in em_snapshots:
         est_dir = Path(snap["snapshot_path"])
         with np.load(est_dir, allow_pickle=False) as arr:
@@ -1084,6 +1203,12 @@ def offline_truth_and_estimator_audit(
         calibrated_kl = float(
             np.sum(pi_true * np.log((pi_true + pi_eps) / (calibrated_pi + pi_eps)))
         )
+        t_fro_prev = (
+            None if prev_t_hat is None else float(np.linalg.norm(t_hat - prev_t_hat, ord="fro"))
+        )
+        prev_t_hat = t_hat.copy()
+        many_mean = float(pi_hat[many_ids].mean())
+        many_sum = float(pi_hat[many_ids].sum())
         em_audit_rows.append(
             {
                 "epoch": snap["epoch"],
@@ -1095,6 +1220,7 @@ def offline_truth_and_estimator_audit(
                 "blended_estimated_noise_rate": float(1.0 - np.dot(pi_hat, np.diag(t_hat))),
                 "blended_T_mae": float(np.mean(np.abs(t_hat - true_t))),
                 "blended_T_diag_mae": float(np.mean(np.abs(np.diag(t_hat) - np.diag(true_t)))),
+                "blended_row_tv_mean": float(np.mean(0.5 * np.abs(t_hat - true_t).sum(axis=1))),
                 "blended_prior_mae": float(np.mean(np.abs(pi_hat - pi_true))),
                 "blended_prior_kl": pi_kl,
                 "raw_prior_kl": raw_kl,
@@ -1104,6 +1230,11 @@ def offline_truth_and_estimator_audit(
                 "calibrated_prior_kl": calibrated_kl,
                 "calibrated_prior_min": float(calibrated_pi.min()),
                 "blended_prior_min": float(pi_hat.min()),
+                "few_to_many_prior_mean_ratio": float(pi_hat[few_ids].mean() / many_mean) if many_mean > 0 else None,
+                "few_to_many_prior_mass_ratio": float(pi_hat[few_ids].sum() / many_sum) if many_sum > 0 else None,
+                "few_to_medium_transition_mass_est": float(t_hat[np.ix_(few_ids, med_ids)].sum(axis=1).mean()),
+                "few_to_medium_transition_mass_true": few_to_med_true,
+                "transition_frobenius_delta_from_prev": t_fro_prev,
             }
         )
     json_dump(output_dir / "online_em_truth_audit.json", {"rows": em_audit_rows})
@@ -1244,21 +1375,42 @@ def write_v2_report(
         for row in history_rows
         if row.get("em_update") is not None
     ]
+    is_a3_soft = (
+        getattr(args, "module_a_mode", "none") == "a3_soft_nojs"
+        or getattr(args, "estimator_only", False)
+        or any(
+            isinstance(stats.get("module_a"), dict)
+            and stats["module_a"].get("mode") == "a3_soft_nojs"
+            for _, stats in fit_rows
+        )
+    )
     is_g4 = (
-        getattr(args, "module_a_mode", "none") == "mg_dtdd"
-        or any(stats.get("module_a") is not None for _, stats in fit_rows)
+        not is_a3_soft
+        and (
+            getattr(args, "module_a_mode", "none") == "mg_dtdd"
+            or any(stats.get("module_a") is not None for _, stats in fit_rows)
+        )
     )
     g5_mode = str(getattr(args, "g5_mode", "off"))
     is_g5 = g5_mode != "off"
     is_g3e = (
         not is_g4
+        and not is_a3_soft
         and (
             getattr(args, "prior_calibration_transition_source", None) == "effective"
             or any(stats.get("calibration_transition_source") == "effective" for _, stats in fit_rows)
         )
     )
     g5_tags = {"fc": "G5-FC", "fc_cc": "G5-FC-CC", "bcl": "G5-BCL", "joint": "G5-Joint"}
-    version_tag = g5_tags.get(g5_mode) if is_g5 else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
+    version_tag = (
+        g5_tags.get(g5_mode)
+        if is_g5
+        else (
+            "Estimator-only"
+            if is_a3_soft
+            else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
+        )
+    )
     cal_t_source = "effective" if (is_g4 or is_g3e) else "raw"
     g5_line = (
         f"- Module G5 (`{g5_mode}`): EM-posterior semantic reliability gating starting Ep `{getattr(args, 'g5_start_epoch', 161)}` "
@@ -1273,8 +1425,17 @@ def write_v2_report(
             f"shrinkage_mass={getattr(args, 'g5_cc_shrinkage_mass', 50.0)}, "
             f"max_logit_shift={getattr(args, 'g5_cc_max_logit_shift', 0.35)}, positive-only correction."
         )
-    module_a_line = (
-        (
+    if is_a3_soft:
+        module_a_line = (
+            f"- Module A (`a3_soft_nojs`, D_JS=OFF): Ep `{args.warmup_epochs}` direct p_bar init -> "
+            f"rho_t(`{getattr(args, 'a3_rho_base', 0.20)}`->`{getattr(args, 'a3_rho_min', 0.02)}`->`{getattr(args, 'a3_rho_post_freeze', 0.0)}`) "
+            f"| independent `alpha_pi={getattr(args, 'a3_alpha_pi', 0.35)}` "
+            f"| `alpha_T` (`{getattr(args, 'a3_alpha_t_base', 0.35)}`->`{getattr(args, 'a3_alpha_t_min', 0.05)}`->`{getattr(args, 'a3_alpha_t_post_freeze', 0.0)}` "
+            f"across Ep `{getattr(args, 'a3_decay_start_epoch', 100)}..{getattr(args, 'a3_decay_end_epoch', 160)}`, T frozen after Ep `{getattr(args, 'a3_decay_end_epoch', 160)}`). "
+            f"G5 / FC-CC / CNW: OFF."
+        )
+    elif is_g4:
+        module_a_line = (
             f"- Module A (`mg_dtdd`): Maturity-Gated Dual-Transition Drift Detector + independent `alpha_T` controller "
             f"(base `alpha_pi={args.transition_blend}`, base `alpha_T={args.transition_blend}`, "
             f"`PENDING={getattr(args, 'mg_pending_transition_blend', 0.10)}`, "
@@ -1283,8 +1444,12 @@ def write_v2_report(
             f"quarantine `{getattr(args, 'mg_min_quarantine_steps', 2)}-{getattr(args, 'mg_max_quarantine_steps', 3)}` steps, "
             f"recovery stable `{getattr(args, 'mg_recovery_stable_steps', 2)}` steps)."
         )
-        if is_g4
-        else "- No DEATG, no temporal probability smoothing, and no epoch-based transition freeze; fit statistics are diagnostics only."
+    else:
+        module_a_line = "- No DEATG, no temporal probability smoothing, and no epoch-based transition freeze; fit statistics are diagnostics only."
+    blend_desc = (
+        f"alpha_pi={getattr(args, 'a3_alpha_pi', 0.35)}, alpha_T=A3_soft_noJS(t)"
+        if is_a3_soft
+        else f"transition blend={args.transition_blend}"
     )
     lines = [
         f"# NTC-BCL v2.1 {version_tag} Report — {args.regime}",
@@ -1292,7 +1457,7 @@ def write_v2_report(
         f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
         "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
         f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
-        f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + transition blend={args.transition_blend}",
+        f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + {blend_desc}",
         module_a_line,
         *( (g5_line,) if g5_line is not None else () ),
         "",
@@ -1311,18 +1476,18 @@ def write_v2_report(
         lines.append("")
 
     ctrl_rows = [
-        (epoch, stats["module_a"])
+        (epoch, stats["module_a"], stats.get("prior_calibration"), stats.get("anchor_support_min"), stats.get("anchor_support_median"))
         for epoch, stats in fit_rows
         if stats.get("module_a") is not None
     ]
-    if ctrl_rows:
+    if ctrl_rows and is_g4:
         lines.extend([
             "## Module A MG-DTDD Transition Controller Trajectory",
             "",
             "| Epoch | StateBefore->After | Event | alpha_pi | alpha_T | d3_raw_T | hist_q_raw_T | d3_blend_T | hist_q_blend_T |",
             "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
-        for epoch, ma in ctrl_rows:
+        for epoch, ma, _pc, _smin, _smed in ctrl_rows:
             dd = ma["detector_decision"]
             d3_r = f"{dd['d3_raw_T']:.6f}" if dd.get("d3_raw_T") is not None else "-"
             hq_r = f"{dd['hist_q_raw_T']:.6f}" if dd.get("hist_q_raw_T") is not None else "-"
@@ -1332,6 +1497,30 @@ def write_v2_report(
                 f"| {epoch} | {ma['controller_state_before']}->{ma['controller_state_after']} | "
                 f"{ma['controller_event']} | {ma['alpha_pi_applied']:.2f} | {ma['alpha_t_applied']:.2f} | "
                 f"{d3_r} | {hq_r} | {d3_b} | {hq_b} |"
+            )
+        lines.append("")
+    elif ctrl_rows and is_a3_soft:
+        lines.extend([
+            "## Module A A3_soft_noJS + Module B Trajectory",
+            "",
+            "| Epoch | Phase | rho_t | p_bar Fro Delta | alpha_pi | alpha_T | T Fro Delta | pi L1 Delta | B2 L1 Delta | KKT Res | FW Gap | Floor Active | obs_Few/Many | obs_Few->Med |",
+            "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for epoch, ma, pc, _smin, _smed in ctrl_rows:
+            pc_d = pc or {}
+            kkt_s = f"{pc_d['kkt_residual']:.2e}" if "kkt_residual" in pc_d else "-"
+            fw_s = f"{pc_d['frank_wolfe_gap']:.2e}" if "frank_wolfe_gap" in pc_d else "-"
+            fl_s = str(pc_d.get("active_floor_count", "-"))
+            fm_val = ma.get("obs_proxy_few_to_many_prior_mean_ratio")
+            fm_s = f"{fm_val:.4f}" if fm_val is not None else "-"
+            f2m_val = ma.get("obs_proxy_few_to_medium_transition_mass")
+            f2m_s = f"{f2m_val:.4f}" if f2m_val is not None else "-"
+            lines.append(
+                f"| {epoch} | {ma['alpha_t_phase']} | {ma['rho_t_applied']:.4f} | "
+                f"{ma['p_bar_step_fro_delta']:.6f} | {ma['alpha_pi_scheduled']:.2f} | "
+                f"{ma['alpha_t_scheduled']:.4f} | {ma['transition_frobenius_delta']:.6f} | "
+                f"{ma['prior_l1_delta']:.6f} | {ma['calibration_prior_l1_delta']:.6f} | "
+                f"{kkt_s} | {fw_s} | {fl_s} | {fm_s} | {f2m_s} |"
             )
         lines.append("")
 
@@ -1352,6 +1541,26 @@ def write_v2_report(
 
     if diag_summary["em_audit_rows"]:
         last_em = diag_summary["em_audit_rows"][-1]
+        extra_truth_lines = []
+        if "blended_row_tv_mean" in last_em:
+            f2m_est = last_em.get("few_to_medium_transition_mass_est")
+            f2m_true = last_em.get("few_to_medium_transition_mass_true")
+            fm_mass = last_em.get("few_to_many_prior_mass_ratio")
+            fm_mean = last_em.get("few_to_many_prior_mean_ratio")
+            extra_truth_lines.append(
+                f"- Final blended `T` Row-TV mean: `{last_em['blended_row_tv_mean']:.4f}` | "
+                f"Few->Med mass (est/true): `{f2m_est:.4f}` / `{f2m_true:.4f}` | "
+                f"pi Few/Many (mass/mean ratio): `{fm_mass:.4f}` / `{fm_mean:.4f}`"
+            )
+        post160_deltas = [
+            float(r["transition_frobenius_delta_from_prev"])
+            for r in diag_summary["em_audit_rows"]
+            if int(r["epoch"]) > 160 and r.get("transition_frobenius_delta_from_prev") is not None
+        ]
+        if post160_deltas:
+            extra_truth_lines.append(
+                f"- Post-Epoch-160 max `||T_t - T_{{t-5}}||_F`: `{max(post160_deltas):.6e}`"
+            )
         lines.extend([
             "",
             "## Online Anchored EM Evolution (Offline Truth Audit)",
@@ -1361,6 +1570,7 @@ def write_v2_report(
             f"- Final blended `T` MAE: `{last_em['blended_T_mae']:.6f}` | `T` diag MAE: `{last_em['blended_T_diag_mae']:.4f}`",
             f"- Prior MAE (raw / calibrated / blended): `{last_em['raw_prior_mae']:.5f}` / `{last_em['calibrated_prior_mae']:.5f}` / `{last_em['blended_prior_mae']:.5f}`",
             f"- Prior KL (raw / calibrated / blended): `{last_em['raw_prior_kl']:.5f}` / `{last_em['calibrated_prior_kl']:.5f}` / `{last_em['blended_prior_kl']:.5f}` | Min blended prior: `{last_em['blended_prior_min']:.2e}`",
+            *extra_truth_lines,
             "",
         ])
 
@@ -1429,9 +1639,13 @@ def write_v2_report(
         g5_report_names[g5_mode]
         if is_g5
         else (
-            "NTC_BCL_V21_G4_REPORT.md"
-            if is_g4
-            else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+            "NTC_BCL_V21_ESTIMATOR_ONLY_REPORT.md"
+            if is_a3_soft
+            else (
+                "NTC_BCL_V21_G4_REPORT.md"
+                if is_g4
+                else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+            )
         )
     )
     (output_dir / report_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1446,6 +1660,7 @@ def collect_source_provenance() -> Dict[str, object]:
         "BCL_LTN/ntc_bcl_v21_calibration.py",
         "BCL_LTN/mg_dtdd_detector.py",
         "BCL_LTN/ntc_bcl_v21_lsrg.py",
+        "BCL_LTN/ntc_bcl_v21_a3_soft.py",
     )
     git_branch = subprocess.check_output(
         ["git", "branch", "--show-current"], cwd=ROOT, text=True
@@ -1486,6 +1701,8 @@ def train_v2(args: argparse.Namespace) -> None:
     )
     cal_transition_source = resolve_calibration_transition_source(args)
     g5_cfg = build_g5_config(args)
+    if getattr(args, "estimator_only", False) and g5_cfg.enabled:
+        raise ValueError("Estimator-only mode requires G5 to be OFF")
     init_state, init_meta = verified_seed42_initialization(args.base_root)
     provenance = {
         **source_prov,
@@ -1502,6 +1719,7 @@ def train_v2(args: argparse.Namespace) -> None:
             "shrinkage_mass": args.shrinkage_mass,
             "prior_pseudocount": args.prior_pseudocount,
             "transition_blend": args.transition_blend,
+            "estimator_only": bool(getattr(args, "estimator_only", False)),
             "module_a_mode": getattr(args, "module_a_mode", "none"),
             "prior_calibration_transition_source": cal_transition_source,
             "module_b": "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor",
@@ -1527,7 +1745,22 @@ def train_v2(args: argparse.Namespace) -> None:
             "g5_cc_few_count_threshold": g5_cfg.cc_few_count_threshold,
         },
     }
-    if getattr(args, "module_a_mode", "none") == "mg_dtdd":
+    if getattr(args, "module_a_mode", "none") == "a3_soft_nojs":
+        provenance["hyperparams"]["module_a_config"] = {
+            "controller": "A3_soft_noJS",
+            "d_js_enabled": False,
+            "warmup_epochs": args.warmup_epochs,
+            "decay_start_epoch": getattr(args, "a3_decay_start_epoch", 100),
+            "decay_end_epoch": getattr(args, "a3_decay_end_epoch", 160),
+            "rho_base": getattr(args, "a3_rho_base", 0.20),
+            "rho_min": getattr(args, "a3_rho_min", 0.02),
+            "rho_post_freeze": getattr(args, "a3_rho_post_freeze", 0.0),
+            "alpha_pi": getattr(args, "a3_alpha_pi", 0.35),
+            "alpha_t_base": getattr(args, "a3_alpha_t_base", 0.35),
+            "alpha_t_min": getattr(args, "a3_alpha_t_min", 0.05),
+            "alpha_t_post_freeze": getattr(args, "a3_alpha_t_post_freeze", 0.0),
+        }
+    elif getattr(args, "module_a_mode", "none") == "mg_dtdd":
         provenance["hyperparams"]["module_a_config"] = {
             "detector": "MG-DTDD",
             "f_top20_threshold": args.mg_f_top20_threshold,
@@ -1714,6 +1947,26 @@ def train_v2(args: argparse.Namespace) -> None:
                 correction.update_transition_and_prior(cur_prior, cur_transition)
 
                 snap_path = em_dir / f"epoch_{epoch:03d}.npz"
+                telemetry = upd["telemetry"]
+                snap_extra: Dict[str, object] = {
+                    "transition_frobenius_delta": np.asarray(
+                        telemetry["transition_frobenius_delta"], dtype=np.float64
+                    ),
+                    "prior_l1_delta": np.asarray(telemetry["prior_l1_delta"], dtype=np.float64),
+                    "calibration_prior_l1_delta": np.asarray(
+                        telemetry["calibration_prior_l1_delta"], dtype=np.float64
+                    ),
+                }
+                if (
+                    upd["module_a"] is not None
+                    and upd["module_a"].get("mode") == "a3_soft_nojs"
+                ):
+                    snap_extra["rho_t_applied"] = np.asarray(
+                        upd["module_a"]["rho_t_applied"], dtype=np.float64
+                    )
+                    snap_extra["p_bar_step_fro_delta"] = np.asarray(
+                        upd["module_a"]["p_bar_step_fro_delta"], dtype=np.float64
+                    )
                 with snap_path.open("xb") as sf:
                     np.savez_compressed(
                         sf,
@@ -1730,6 +1983,7 @@ def train_v2(args: argparse.Namespace) -> None:
                         alpha_pi_applied=np.asarray(upd["alpha_pi_applied"], dtype=np.float64),
                         alpha_t_applied=np.asarray(upd["alpha_t_applied"], dtype=np.float64),
                         calibration_transition_source=np.asarray(upd["calibration_transition_source"]),
+                        **snap_extra,
                     )
                 g5_meta = None
                 if g5_cfg.enabled and epoch >= g5_cfg.init_em_epoch:
@@ -1783,23 +2037,34 @@ def train_v2(args: argparse.Namespace) -> None:
                     **fit_stats,
                     "alpha_pi_applied": upd["alpha_pi_applied"],
                     "alpha_t_applied": upd["alpha_t_applied"],
+                    "telemetry": telemetry,
                     "module_a": upd["module_a"],
                     "g5_update": g5_meta,
                     "blended_prior_min": float(cur_prior.min().item()),
                     "blended_prior_max": float(cur_prior.max().item()),
                     "prior_update_delta": prior_delta,
                     "transition_update_delta": trans_delta,
+                    "transition_frobenius_delta": float(telemetry["transition_frobenius_delta"]),
+                    "prior_l1_delta": float(telemetry["prior_l1_delta"]),
+                    "calibration_prior_l1_delta": float(telemetry["calibration_prior_l1_delta"]),
                     "snapshot_path": str(snap_path),
                 }
                 em_snapshots.append(em_meta)
                 ctrl_note = ""
                 if upd["module_a"] is not None:
                     ma = upd["module_a"]
-                    ctrl_note = (
-                        f" ctrl={ma['controller_state_before']}->{ma['controller_state_after']}"
-                        f"({ma['controller_event']}) a_pi={upd['alpha_pi_applied']:.2f}"
-                        f" a_T={upd['alpha_t_applied']:.2f}"
-                    )
+                    if ma.get("mode") == "a3_soft_nojs":
+                        ctrl_note = (
+                            f" a3_soft_nojs({ma['alpha_t_phase']} rho={ma['rho_t_applied']:.4f}"
+                            f" p_bar_d={ma['p_bar_step_fro_delta']:.5f} a_pi={upd['alpha_pi_applied']:.2f}"
+                            f" a_T={upd['alpha_t_applied']:.4f} T_fro_d={ma['transition_frobenius_delta']:.5f})"
+                        )
+                    else:
+                        ctrl_note = (
+                            f" ctrl={ma['controller_state_before']}->{ma['controller_state_after']}"
+                            f"({ma['controller_event']}) a_pi={upd['alpha_pi_applied']:.2f}"
+                            f" a_T={upd['alpha_t_applied']:.2f}"
+                        )
                 g5_note = (
                     f" g5(r_mean={g5_meta['r_mean']:.3f}, r<0.5={g5_meta['r_lt_05_count']}, g_mean={g5_meta['g_mean']:.3f})"
                     if g5_meta is not None
@@ -1859,6 +2124,11 @@ def train_v2(args: argparse.Namespace) -> None:
                     epoch,
                     total_updates,
                     provenance,
+                    module_a_state=(
+                        controller.state_dict()
+                        if controller is not None and hasattr(controller, "state_dict")
+                        else None
+                    ),
                 )
                 checkpoints.append(ckpt_meta)
                 s_pred = predict_classes(model, eval_ds_sorted, device)
@@ -2008,6 +2278,18 @@ def finalize_saved_run(args: argparse.Namespace) -> None:
     )
 
 
+class _ExplicitFloatAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, float(values))
+        setattr(namespace, f"_{self.dest}_explicit", True)
+
+
+class _ExplicitStrAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, str(values))
+        setattr(namespace, f"_{self.dest}_explicit", True)
+
+
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="NTC-BCL v2 single-pass self-evolving trainer")
     parser.add_argument("--regime", choices=REGIMES, default="sym04")
@@ -2020,6 +2302,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--skip-test", action="store_true")
     parser.add_argument("--finalize-saved", action="store_true")
+    parser.add_argument(
+        "--estimator-only",
+        action="store_true",
+        help="Enable unified NTC-BCL v2.1 Estimator-only preset (PiW-EstT + Hellinger B2 lambda=1 + Safe Floor m_min=5 + A3_soft_noJS + G5 OFF).",
+    )
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument("--warmup-epochs", type=int, default=20)
     parser.add_argument("--semantic-ramp-epochs", type=int, default=20)
@@ -2034,20 +2321,35 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         dest="prior_calibration_lambda", type=float, default=1.0,
         help="Squared Hellinger tether weight in KL(mu_obs || T.T pi) + lambda_h sum((sqrt(pi)-sqrt(pi_EM))^2).",
     )
-    parser.add_argument("--prior-min-count", type=float, default=3.0)
+    parser.add_argument("--prior-min-count", type=float, default=3.0, action=_ExplicitFloatAction)
     parser.add_argument("--prior-calibration-max-iter", type=int, default=200)
     parser.add_argument("--prior-calibration-tolerance", type=float, default=1e-8)
     parser.add_argument(
         "--prior-calibration-transition-source",
         choices=("raw", "effective"),
         default=None,
-        help="Transition matrix passed into calibrate_clean_prior ('raw' for G3, 'effective' for G3-E / G4).",
+        action=_ExplicitStrAction,
+        help="Transition matrix passed into calibrate_clean_prior ('raw' for G3 / Estimator-only, 'effective' for G3-E / G4).",
     )
     parser.add_argument("--support-floor-ratio", type=float, default=0.5)
     parser.add_argument("--denominator-epsilon", type=float, default=1e-6)
     parser.add_argument("--q-temperature", type=float, default=1.0)
     parser.add_argument("--prototype-input-mode", choices=("direction", "raw"), default="direction")
-    parser.add_argument("--module-a-mode", choices=("none", "mg_dtdd"), default="none")
+    parser.add_argument(
+        "--module-a-mode",
+        choices=("none", "mg_dtdd", "a3_soft_nojs"),
+        default="none",
+        action=_ExplicitStrAction,
+    )
+    parser.add_argument("--a3-decay-start-epoch", type=int, default=100)
+    parser.add_argument("--a3-decay-end-epoch", type=int, default=160)
+    parser.add_argument("--a3-rho-base", type=float, default=0.20)
+    parser.add_argument("--a3-rho-min", type=float, default=0.02)
+    parser.add_argument("--a3-rho-post-freeze", type=float, default=0.0)
+    parser.add_argument("--a3-alpha-t-base", type=float, default=0.35)
+    parser.add_argument("--a3-alpha-t-min", type=float, default=0.05)
+    parser.add_argument("--a3-alpha-t-post-freeze", type=float, default=0.0)
+    parser.add_argument("--a3-alpha-pi", type=float, default=0.35)
     parser.add_argument("--mg-f-top20-threshold", type=float, default=0.50)
     parser.add_argument("--mg-f-all-threshold", type=float, default=0.40)
     parser.add_argument("--mg-window-steps", type=int, default=3)
@@ -2070,7 +2372,24 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--g5-cc-min-anchor-mass", type=float, default=10.0)
     parser.add_argument("--g5-cc-many-count-threshold", type=float, default=100.0)
     parser.add_argument("--g5-cc-few-count-threshold", type=float, default=20.0)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.estimator_only:
+        if args.g5_mode != "off":
+            raise ValueError("Estimator-only mode forbids enabling G5 (--g5-mode must be off)")
+        if getattr(args, "_module_a_mode_explicit", False) and args.module_a_mode != "a3_soft_nojs":
+            raise ValueError("Estimator-only mode requires --module-a-mode a3_soft_nojs")
+        if (
+            getattr(args, "_prior_calibration_transition_source_explicit", False)
+            and args.prior_calibration_transition_source != "raw"
+        ):
+            raise ValueError("Estimator-only mode requires --prior-calibration-transition-source raw")
+        args.module_a_mode = "a3_soft_nojs"
+        args.prior_calibration_transition_source = "raw"
+        if not getattr(args, "_prior_min_count_explicit", False):
+            args.prior_min_count = 5.0
+    if args.module_a_mode == "a3_soft_nojs" and args.g5_mode != "off":
+        raise ValueError("A3_soft_noJS Estimator-only mode requires --g5-mode off")
+    return args
 
 
 def main(argv: Optional[List[str]] = None) -> None:
