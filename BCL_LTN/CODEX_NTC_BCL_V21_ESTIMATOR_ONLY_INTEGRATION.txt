@@ -1,0 +1,241 @@
+# Codex Task: NTC-BCL v2.1 Estimator-only Integration
+# Date: 2026-12-01
+# Status: IMPLEMENTATION + UNIT TESTS + SMOKE ONLY. DO NOT START FULL TRAINING.
+
+## 0. Git / provenance contract
+
+Repository: LuoQiuXu/xin
+Working branch: research/ntc-bcl-v21-estimator-only-integration-20261201
+Required base commit: 803b2d35fd88c2d656750481a4ea8506c2d8eb0d
+Frozen audit branch (read-only): research/ntc-bcl-v21-g5-posterior-identifiability-audit-20261130
+Frozen audit HEAD: 803b2d35fd88c2d656750481a4ea8506c2d8eb0d
+
+This branch was created from the exact audit HEAD above. First verify:
+- current branch is the working branch above;
+- HEAD descends from the required base commit;
+- the worktree is clean before editing;
+- do not commit or push to the frozen G5 audit branch.
+
+The G5 posterior-identifiability audit is frozen. Do not reopen or modify its four audit files unless a test import requires a strictly non-semantic compatibility fix (in that case stop and report first).
+
+## 1. Research decision and task boundary
+
+Implement one unified NTC-BCL v2.1 Estimator-only path:
+
+    Module B: PiW-EstT + Hellinger B2 (lambda_H=1.0) + Safe Floor (m_min=5)
+    Module A: A3_soft temporal stabilization only
+    G5 / FC-CC / CNW: OFF
+
+This is an estimator integration task, not a new loss-function or sample-reliability project.
+
+Keep the existing BCL model, backbone, classifier, BCL/LC loss definitions, optimizer, data protocol, augmentations, batch size, learning-rate schedule, EMA teacher, and training length configuration unchanged. Keep the existing non-G5 Forward-Correction path as the baseline consumer of the updated (pi,T) buffers.
+
+Absolutely do NOT:
+- use gamma_i(y_obs), r_i, g_i, or any posterior reliability score as a sample-level training weight;
+- add G5-FC, FC-CC, CNW, class-conditional gating, or new classifier calibration;
+- add a new class-frequency multiplier to BCL/LC;
+- use clean labels, is_noisy, true_transition.npy, true noise rates, or any oracle quantity in training;
+- use Jeffreys alpha=0.5 as a training prior or add 50 uniform pseudo-counts per 100-class transition row;
+- introduce Kish ESS as a support measure;
+- use G4 MG-DTDD, hard freeze, or a hard T freeze at Epoch 160;
+- change BCL loss weights, backbone, classifier, or data protocol;
+- launch the 200-epoch CIFAR100N run in this task.
+
+## 2. Mandatory formula recovery gate — do this before editing production code
+
+The exact A3_soft and Module B offline-audit formulas must be recovered from the existing project artifacts, scripts, reports, JSONs, or git history. Do not reconstruct them from names or guess missing coefficients.
+
+### Module B facts that must be preserved
+
+PiW-EstT uses lagged-prior-corrected visual posterior:
+
+    q_ic = p_bal(c|x_i) * pi_ref[c]
+           / sum_k p_bal(k|x_i) * pi_ref[k]
+
+The existing visual confidence weight is:
+
+    w_i = ((max_c p_bal(c|x_i) - 1/K) / (1 - 1/K)) ** confidence_power
+
+with the existing audited confidence_power=2.0 unless the Module B audit artifacts explicitly pin a different value.
+
+Use raw soft support, NOT Kish ESS:
+
+    S_c = sum_i w_i * q_ic
+    C_cj = sum_i w_i * q_ic * 1[observed_i = j]
+
+The transition-row evidence must be based on these same q_ic and w_i. Preserve the audited high-support global template and shrinkage settings already used by PiW-EstT (including shrinkage_mass=10.0, high_support_fraction=0.35, min_high_support_classes=5) unless the exact Module B audit artifact explicitly specifies otherwise.
+
+Module B's best offline configuration:
+- raw S_c support (not Kish ESS);
+- Hellinger B2 with lambda_H=1.0;
+- Safe Floor m_min=5.
+
+Important: recover the exact B2 objective/update and Safe Floor operation from the offline audit code/report. Do not invent an approximate Hellinger interpolation. Do not reinterpret m_min=5 as five uniform pseudo-counts per transition entry. It is a support-protection rule, not Jeffreys smoothing.
+
+### Module A A3_soft facts that must be preserved
+
+A3_soft consists of temporal probability smoothing, JS-drift handling/weighting, and a phase-soft transition-update decay. It is NOT the hard-freeze A3 variant and must not be replaced by G4 MG-DTDD.
+
+The previous A3_soft offline configuration also contained PiW and Hellinger lambda_H=3.0. Those statistical components overlap Module B and MUST NOT be copied into the integrated pipeline. Extract only A3_soft's temporal components:
+- its exact p_bar temporal smoothing equation and coefficients;
+- its exact JS drift definition and how it affects temporal reliability/update strength;
+- its exact phase-soft alpha_T decay schedule and phase boundaries;
+- any safeguards and diagnostics used by the audited A3_soft implementation.
+
+Do not silently substitute a different EMA, JS formula, warm-up, schedule, or decay constant.
+
+### Hard stop if source formula cannot be recovered
+
+Before touching production code, write a short formula-recovery note listing exact source file/report, equation, coefficient, and source commit for:
+1. Module B B2;
+2. Module B Safe Floor;
+3. A3_soft p_bar smoothing;
+4. A3_soft JS-drift rule;
+5. A3_soft phase-soft alpha_T schedule.
+
+If any one of these is unavailable or ambiguous, STOP before production edits and report exactly what is missing. Do not guess and do not train.
+
+## 3. Unified update architecture — one path, no duplicate corrections
+
+Implement a single auditable transition-estimation/update function. Its conceptual stages are:
+
+1. Obtain deterministic EMA-teacher p_bal on observed TRAIN only.
+2. Apply the recovered A3_soft temporal probability smoothing exactly once to obtain p_bar (if this is the audited A3_soft input).
+3. Compute the single PiW posterior q using the lagged/previous blended clean prior exactly once.
+4. Compute visual-confidence weights w_i and raw support S_c / weighted counts C_cj. Never compute Kish ESS for this update.
+5. Construct the raw PiW-EstT row estimates and the audited high-support global template/shrinkage.
+6. Apply Hellinger B2 exactly once, with lambda_H=1.0.
+7. Apply Safe Floor exactly once, with m_min=5, using the exact audited operation.
+8. Apply A3_soft's temporal/JS drift control and phase-soft transition blend exactly once to produce the final T update. Preserve row stochasticity and non-negativity.
+9. Keep the existing clean-prior update path unchanged unless the recovered Module B specification explicitly requires a change. Do not confuse transition-matrix B2 with the existing clean-prior calibrate_clean_prior() Hellinger objective: they are different objects and must have separately named diagnostics/parameters.
+10. Pass the final (pi,T) to the existing Forward-Correction buffers. No per-sample posterior gate is created or consumed by the loss.
+
+The final implementation must make it impossible to accidentally run:
+- PiW twice;
+- Hellinger B2 twice;
+- Safe Floor twice;
+- A3_soft temporal decay twice;
+- a second class-prior multiplication on an already long-tailed posterior.
+
+Add explicit names in code/config/report for:
+- p_bal vs p_bar;
+- pi_ref vs newly estimated/blended pi;
+- raw S_c vs any diagnostic effective support;
+- T_raw, T_B2, T_floor, T_temporal, T_final;
+- alpha_T_raw / alpha_T_soft / alpha_T_applied (or equivalent);
+- B2 lambda_H=1.0;
+- Safe Floor m_min=5.
+
+Do not overload the existing prior-calibration lambda_H name for the transition B2 coefficient. Use distinct argument/config names, e.g. transition_b2_lambda_h and prior_calibration_lambda_h.
+
+## 4. Existing source files to inspect before implementation
+
+At minimum inspect and preserve compatibility with:
+- BCL_LTN/ntc_bcl_v2_losses.py
+- BCL_LTN/train_ntc_bcl_v2.py
+- BCL_LTN/ntc_bcl_v21_calibration.py
+- BCL_LTN/noise_transition_estimator.py
+- BCL_LTN/ntc_bcl_v21_lsrg.py
+- BCL_LTN/mg_dtdd_detector.py
+- all existing Module A / Module B offline audit artifacts and their source commits.
+
+Current-code warning:
+- estimate_anchored_transition_and_prior() already contains PiW-EstT, lagged prior correction, raw soft support S_c, visual confidence weights, and high-support shrinkage.
+- calibrate_clean_prior() currently optimizes a clean-prior objective KL(mu_obs || T.T @ pi) plus a squared-Hellinger tether. That is a pi calibration function, NOT automatically the Module B transition-row Hellinger B2.
+- execute_controlled_em_update() currently performs PiW estimation, transition blending, clean-prior calibration, and prior blending. Refactor this path carefully; do not create a parallel hidden update path or alter its order without documenting why.
+- Existing G5 config must remain disabled; do not initialize SampleReliabilityCache or compute sample reliability in the production training path.
+
+## 5. Implementation scope
+
+Prefer a small, isolated implementation:
+- add a dedicated estimator-only module if this reduces risk;
+- otherwise minimally extend the existing estimator/update code;
+- add explicit CLI/config switches for estimator-only mode and A3_soft, with safe defaults preserving the existing baseline behavior;
+- keep all old modes reproducible;
+- record full config and source hashes in run_summary/provenance.
+
+Do not delete old estimators or audit branches. Do not modify historical results. No unrelated refactor.
+
+## 6. Required unit tests
+
+Add focused deterministic tests for:
+
+### PiW / support
+- q_ic is exactly normalized from p_bal and pi_ref;
+- pi_ref is multiplied exactly once;
+- raw S_c equals sum_i w_i q_ic;
+- no Kish ESS is used for the estimator support;
+- weighted counts C_cj have orientation T[clean, observed];
+- high-support template and shrinkage are deterministic.
+
+### Hellinger B2 / Safe Floor
+- exact audited B2 formula is reproduced on hand-computable toy matrices;
+- lambda_H=1.0 is applied once;
+- output rows are finite, non-negative, and sum to one;
+- Safe Floor m_min=5 follows the audited support rule;
+- low-support Few rows are protected without adding 50 uniform pseudo-counts;
+- no class row becomes NaN/zero-sum;
+- diagnostics distinguish pre-B2, post-B2, and post-floor values.
+
+### A3_soft
+- p_bar smoothing matches the recovered equation exactly;
+- JS drift values/weights match hand-computable cases;
+- phase-soft alpha_T is continuous and deterministic at every boundary;
+- no hard freeze/zero-update plateau is introduced;
+- late-epoch updates remain possible;
+- the temporal components are applied once only.
+
+### Unified path / isolation
+- a single call runs PiW -> B2 -> Safe Floor -> A3_soft update in the documented order;
+- no duplicate PiW/B2/floor/temporal update occurs;
+- G5 is disabled and no reliability cache/gate is created;
+- clean truth, corruption mask, true_transition.npy, known noise rate, and official TEST cannot be opened during estimator fitting;
+- checkpoint save/resume restores p_bar and temporal-controller state exactly;
+- deterministic replay gives identical pi/T and diagnostics.
+
+Run all relevant existing tests, including the current G5 audit tests, G5 LSRG tests, FC weight-normalization tests, estimator tests, calibration tests, and controller tests.
+
+## 7. Required smoke validation — no full training
+
+After all formula-recovery checks, implementation, and unit tests pass:
+- run the repository's existing one-batch FP32 smoke-only path;
+- exercise both warm-up and semantic-active phases;
+- use CIFAR100N Real / Seed 42 observed TRAIN inputs;
+- set G5 OFF and all FC-CC/CNW options OFF;
+- use Module B + A3_soft unified estimator mode;
+- do not launch a full epoch or 200-epoch run;
+- do not open truth/ or official TEST;
+- confirm the smoke performs only the intended smoke optimizer calls and records exact peak GPU memory/time;
+- confirm checkpoint/state serialization includes p_bar and A3_soft temporal state.
+
+Smoke must fail closed if truth or official TEST is opened.
+
+## 8. Acceptance criteria before any formal 200-epoch training
+
+All must pass:
+1. Formula-recovery note has exact equations and source provenance.
+2. No duplicate PiW/B2/Safe Floor/A3_soft components.
+3. Unit tests pass.
+4. Existing regression tests pass.
+5. One-batch FP32 smoke passes in both phases.
+6. G5/FC-CC/CNW are provably OFF.
+7. Truth opens during fitting = 0; official TEST opens during fitting = 0.
+8. T rows are stochastic and finite; pi is positive and normalized.
+9. Logs expose raw S_c, B2 change, floor activation, alpha_T schedule, p_bar drift, Tdiag, Row-TV, Few->Medium row mass, pi Few/Many ratio, and prototype health.
+10. No full training was launched.
+
+If any criterion fails, fix and rerun tests/smoke only. Do not start formal training.
+
+## 9. Required deliverables
+
+Commit only the integration implementation, tests, and audit artifacts on this new branch. Include:
+- formula-recovery note with source equations and commit references;
+- implementation and focused tests;
+- smoke command and complete console/log summary;
+- ESTIMATOR_ONLY_INTEGRATION_REPORT.md;
+- estimator_only_integration_audit.json;
+- run_summary/provenance with exact configuration and source hashes;
+- explicit statement: full 200-epoch training NOT started.
+
+After this task is reviewed and accepted, the next separately authorized task will be:
+CIFAR100N Real / ResNet-32 / Seed 42 / 200 epochs / G5 OFF, with the same unified estimator-only configuration. Do not start it now.
