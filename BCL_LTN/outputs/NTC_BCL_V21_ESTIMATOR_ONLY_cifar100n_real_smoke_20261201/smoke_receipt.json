@@ -3,17 +3,17 @@
   "regime": "cifar100n_real",
   "provenance": {
     "git_branch": "research/ntc-bcl-v21-estimator-only-integration-20261201",
-    "git_head": "9434aab375b0230d84e92c06ad94cacc975807d2",
+    "git_head": "74c07e3e081bc67b69367d44b164dd3f1090d03b",
     "v2_source_dirty": false,
     "v2_source_status": [],
     "v2_source_sha256": {
       "BCL_LTN/ntc_bcl_v2_losses.py": "90adf5141801f49fe1f79dede869029fb90cd888527b2725a3b37602fc6c1bbe",
-      "BCL_LTN/train_ntc_bcl_v2.py": "97b1d19dd083f6e3a6505c5a859e076b03cfcfa748112b464d707bdad3ea9936",
+      "BCL_LTN/train_ntc_bcl_v2.py": "7011d7a812d37a2e2f18b717d249415180413141e94f6b8d19c81b276cbe8f59",
       "BCL_LTN/noise_transition_estimator.py": "a3a6a878109a883ceaa943e35391b0c0b5df272bf077af0e5b2c3b808d92de71",
       "BCL_LTN/ntc_bcl_v21_calibration.py": "e14f8050680b134691551159fa0d40f0a8af03614e8c6b600ae8d76f2bceb268",
       "BCL_LTN/mg_dtdd_detector.py": "464bcaa9894c9aeff05fe5f36b4aaf9f0d9e10604bb42f7f02d6007b44dfe20a",
       "BCL_LTN/ntc_bcl_v21_lsrg.py": "26cc9457877172becf634eb24730ea46e90169d734b80e5ee680ac72c1d3dc44",
-      "BCL_LTN/ntc_bcl_v21_a3_soft.py": "c4f96295761d90eb98938d06c6d25a4c05bd877e102d3f9fc98e1a13d3d888a2"
+      "BCL_LTN/ntc_bcl_v21_a3_soft.py": "656304d15a844cb2a2a625cac7deb72fcc36df944671f45254768d9dc73980a2"
     },
     "regime": "cifar100n_real",
     "regime_manifest_observed_sha256": "a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c",
@@ -33,7 +33,7 @@
       "prior_pseudocount": 1.0,
       "transition_blend": 0.35,
       "estimator_only": true,
-      "module_a_mode": "a3_soft_nojs",
+      "module_a_mode": "a3_soft_nojs_continuous",
       "prior_calibration_transition_source": "raw",
       "module_b": "PiW(raw_S)+KL-Hellinger_prior_calibration+safe_floor",
       "prior_calibration_lambda_h": 1.0,
@@ -57,7 +57,7 @@
       "g5_cc_many_count_threshold": 100.0,
       "g5_cc_few_count_threshold": 20.0,
       "module_a_config": {
-        "controller": "A3_soft_noJS",
+        "controller": "A3_soft_noJS_continuous",
         "d_js_enabled": false,
         "warmup_epochs": 20,
         "decay_start_epoch": 100,
@@ -93,7 +93,7 @@
         "optimizer": 1
       },
       "prototype_state_unchanged": true,
-      "seconds": 0.7595523999771103,
+      "seconds": 0.772614200017415,
       "peak_gpu_memory_bytes": 2025272832,
       "em_check": null,
       "loss_lc": 7.248906135559082,
@@ -144,7 +144,7 @@
         "optimizer": 1
       },
       "prototype_state_unchanged": false,
-      "seconds": 0.3531360999913886,
+      "seconds": 0.3647289000218734,
       "peak_gpu_memory_bytes": 2211848192,
       "em_check": {
         "raw_em_noise_rate": 0.9589748316619371,
@@ -156,9 +156,10 @@
         "anchor_support_median": 7.354552703030989e-22,
         "anchor_support_max": 10846.999976427267,
         "telemetry": {
-          "transition_frobenius_delta": 3.384305270809595,
-          "transition_max_abs_delta": 0.3356411922864546,
-          "transition_frozen": false,
+          "blended_transition_frobenius_delta": 3.384305270809595,
+          "blended_transition_max_abs_delta": 0.3356411922864546,
+          "blended_transition_frozen": false,
+          "raw_transition_frobenius_delta": null,
           "prior_l1_delta": 0.6393380658245871,
           "prior_l2_delta": 0.3224036082273963,
           "prior_max_abs_delta": 0.31966903291229354,
@@ -173,7 +174,7 @@
           "obs_proxy_few_to_medium_raw_transition_mass": 0.2936014135151235
         },
         "module_a": {
-          "mode": "a3_soft_nojs",
+          "mode": "a3_soft_nojs_continuous",
           "d_js_enabled": false,
           "epoch": 20,
           "step_index": 1,
@@ -183,7 +184,7 @@
           "alpha_pi_scheduled": 0.35,
           "alpha_t_scheduled": 0.35,
           "alpha_t_phase": "constant",
-          "t_frozen": false,
+          "blended_t_scheduled_freeze": false,
           "p_bar_frozen": false,
           "p_bar_step_fro_delta": 0.0,
           "p_bar_step_max_abs_delta": 0.0,
@@ -191,9 +192,10 @@
           "p_bar_vs_p_bal_fro_delta": 0.0,
           "p_bar_row_sum_max_err": 1.1102230246251565e-16,
           "p_bar_sha256": "c867fdac282600aa556b5d8dda4063f9b3d13dc1e070d7cfc82fd2f6611c2a9f",
-          "transition_frobenius_delta": 3.384305270809595,
-          "transition_max_abs_delta": 0.3356411922864546,
-          "transition_frozen": false,
+          "blended_transition_frobenius_delta": 3.384305270809595,
+          "blended_transition_max_abs_delta": 0.3356411922864546,
+          "blended_transition_frozen": false,
+          "raw_transition_frobenius_delta": null,
           "prior_l1_delta": 0.6393380658245871,
           "prior_l2_delta": 0.3224036082273963,
           "prior_max_abs_delta": 0.31966903291229354,
@@ -208,6 +210,7 @@
           "obs_proxy_few_to_medium_raw_transition_mass": 0.2936014135151235
         },
         "module_a_state_summary": {
+          "mode": "a3_soft_nojs_continuous",
           "initialized": true,
           "last_epoch": 20,
           "step_count": 1,
@@ -216,6 +219,7 @@
             100
           ],
           "p_bar_sha256": "c867fdac282600aa556b5d8dda4063f9b3d13dc1e070d7cfc82fd2f6611c2a9f",
+          "has_prev_raw_transition": true,
           "state_roundtrip_passed": true
         },
         "student_state_sha256": "f3151b0006c5f9826862f60f295596b0178bc04b43b278ae0a6e6d7f2db7f07a",
