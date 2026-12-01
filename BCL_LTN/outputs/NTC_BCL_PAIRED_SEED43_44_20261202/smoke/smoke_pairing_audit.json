@@ -1,0 +1,153 @@
+{
+  "mode": "smoke",
+  "status": "PASSED",
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "distinct_init_sha256_count": 3,
+  "init_sha256_by_seed": {
+    "42": "11c52fe9e2b082b0c36ef025f19ae2d963dbc19c456e0d5aa17aac14fffdf440",
+    "43": "e0331cf2eb7aefbe71f69258d252995f4fab6d880e63c95b841c56a6d47546c6",
+    "44": "5571242b5af0162a235f65e0a28bb7a415173a72ea3963cc2cd2df1c5a95164f"
+  },
+  "per_seed": {
+    "42": {
+      "passed": true,
+      "seed": 42,
+      "init_model_state_sha256": "11c52fe9e2b082b0c36ef025f19ae2d963dbc19c456e0d5aa17aac14fffdf440",
+      "init_file_sha256": "6a86b7fe21062c079970856f08489c844543942ae260291c87e518572a3e2421",
+      "observed_labels_sha256": "a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c",
+      "indices_sha256": "be73a9441289dbadec4190c8c30a1bfc551434f17b33f6dc0ceea7fb77340ac7",
+      "legacy_em_mode": "legacy_v2",
+      "estimator_only_em_mode": "controlled_v21",
+      "phases": {
+        "warmup_instance": {
+          "matched": true,
+          "epoch_seed": 4200000,
+          "lr": 0.03,
+          "augmented_views_sha256": "68ca753a0506e00aa62b6d86ea44d906cd32c847ad3314667e35355c9c4f9133",
+          "raw_three_view_logits_sha256": "f8074fecb6e217f62f8c9f1718180d416633726d70216c4e1cfb1a113a5ddbaa",
+          "loss_lc": 7.248906135559082,
+          "loss_bcl": 6.790839195251465,
+          "actual_calls": {
+            "backbone": 1,
+            "sample_mlp": 1,
+            "prototype_mlp": 0,
+            "optimizer": 1
+          },
+          "mismatches": []
+        },
+        "semantic_active": {
+          "matched": true,
+          "epoch_seed": 4200020,
+          "lr": 0.15,
+          "augmented_views_sha256": "4fe15cbc1ea40149b852bae4709677c471c95f79a70012aa74d97154e3feee0a",
+          "raw_three_view_logits_sha256": "585ad97538050614d7372ff0398830936e8b14e9c609922ba57f54067bc6fa50",
+          "loss_lc": 7.333291530609131,
+          "loss_bcl": 1.560570240020752,
+          "actual_calls": {
+            "backbone": 1,
+            "sample_mlp": 1,
+            "prototype_mlp": 1,
+            "optimizer": 1
+          },
+          "mismatches": []
+        }
+      },
+      "errors": []
+    },
+    "43": {
+      "passed": true,
+      "seed": 43,
+      "init_model_state_sha256": "e0331cf2eb7aefbe71f69258d252995f4fab6d880e63c95b841c56a6d47546c6",
+      "init_file_sha256": "4fd8829f4b415f73d3743930fa65b4d148daa1831df592c363a9acce3e6bda53",
+      "observed_labels_sha256": "a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c",
+      "indices_sha256": "be73a9441289dbadec4190c8c30a1bfc551434f17b33f6dc0ceea7fb77340ac7",
+      "legacy_em_mode": "legacy_v2",
+      "estimator_only_em_mode": "controlled_v21",
+      "phases": {
+        "warmup_instance": {
+          "matched": true,
+          "epoch_seed": 4300000,
+          "lr": 0.03,
+          "augmented_views_sha256": "25319dd3bd897ac16f361de501af3604579482f5f3cd41a0fad0eca10cb3a314",
+          "raw_three_view_logits_sha256": "13d2a7bb912c8125f2e0135e4d09d4e6002cb9b524f14b8b955bcc25622c9e52",
+          "loss_lc": 7.539802551269531,
+          "loss_bcl": 6.48206901550293,
+          "actual_calls": {
+            "backbone": 1,
+            "sample_mlp": 1,
+            "prototype_mlp": 0,
+            "optimizer": 1
+          },
+          "mismatches": []
+        },
+        "semantic_active": {
+          "matched": true,
+          "epoch_seed": 4300020,
+          "lr": 0.15,
+          "augmented_views_sha256": "71dca96f94ad0a9141e9a1cd4ada23608a69201e8fd6dad9d71f07e06f81deba",
+          "raw_three_view_logits_sha256": "a99c6f4909f8c013298a207d1cc06eebd1e4539e0102c827d7bf1c3b582550d8",
+          "loss_lc": 7.396939754486084,
+          "loss_bcl": 2.044424057006836,
+          "actual_calls": {
+            "backbone": 1,
+            "sample_mlp": 1,
+            "prototype_mlp": 1,
+            "optimizer": 1
+          },
+          "mismatches": []
+        }
+      },
+      "errors": []
+    },
+    "44": {
+      "passed": true,
+      "seed": 44,
+      "init_model_state_sha256": "5571242b5af0162a235f65e0a28bb7a415173a72ea3963cc2cd2df1c5a95164f",
+      "init_file_sha256": "9d39b8937d58c92b046650f4d1fc5d6f6ebe48022fd4f3c0a261fe320b7da1dd",
+      "observed_labels_sha256": "a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c",
+      "indices_sha256": "be73a9441289dbadec4190c8c30a1bfc551434f17b33f6dc0ceea7fb77340ac7",
+      "legacy_em_mode": "legacy_v2",
+      "estimator_only_em_mode": "controlled_v21",
+      "phases": {
+        "warmup_instance": {
+          "matched": true,
+          "epoch_seed": 4400000,
+          "lr": 0.03,
+          "augmented_views_sha256": "6276d68d0ce61b01d02a140a03adf8d46306ea5a7c6b34641e2f01ab302b58ef",
+          "raw_three_view_logits_sha256": "275c2a43b46f7d3950d57a6a0a281b68c37339ef18c6fb9800968b68000ef54f",
+          "loss_lc": 11.043315887451172,
+          "loss_bcl": 6.438046455383301,
+          "actual_calls": {
+            "backbone": 1,
+            "sample_mlp": 1,
+            "prototype_mlp": 0,
+            "optimizer": 1
+          },
+          "mismatches": []
+        },
+        "semantic_active": {
+          "matched": true,
+          "epoch_seed": 4400020,
+          "lr": 0.15,
+          "augmented_views_sha256": "bcda25984b49e1d18b1293c7ecf1fbc9b41cfd17a7d9cd7ab4d91a376705d4dc",
+          "raw_three_view_logits_sha256": "a21d4d0165c778751c316183403e279b31a7065bdfbac2aa240b64e279fdabe8",
+          "loss_lc": 11.05523681640625,
+          "loss_bcl": 1.3638654947280884,
+          "actual_calls": {
+            "backbone": 1,
+            "sample_mlp": 1,
+            "prototype_mlp": 1,
+            "optimizer": 1
+          },
+          "mismatches": []
+        }
+      },
+      "errors": []
+    }
+  },
+  "errors": []
+}
