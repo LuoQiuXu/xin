@@ -315,8 +315,18 @@ class EMATeacher:
         return min(self.decay, float(self.num_updates + 1) / float(self.num_updates + 10))
 
     @torch.no_grad()
-    def update(self, student: nn.Module) -> float:
-        alpha = self.effective_decay
+    def update(
+        self,
+        student: nn.Module,
+        *,
+        decay_override: Optional[float] = None,
+    ) -> float:
+        if decay_override is None:
+            alpha = self.effective_decay
+        else:
+            alpha = float(decay_override)
+            if not math.isfinite(alpha) or not 0.0 <= alpha < 1.0:
+                raise ValueError("decay_override must be finite and in [0, 1)")
         student_params = dict(student.named_parameters())
         teacher_params = dict(self.model.named_parameters())
         if student_params.keys() != teacher_params.keys():
@@ -395,7 +405,12 @@ class EstimatedTransitionForwardCorrection(nn.Module):
             or bool(torch.any(t < 0))
         ):
             raise ValueError("transition must be a finite non-negative [K, K] matrix")
-        if not torch.allclose(t.sum(dim=1), torch.ones(k, dtype=t.dtype), atol=1e-6, rtol=0):
+        if not torch.allclose(
+            t.sum(dim=1),
+            torch.ones(k, dtype=t.dtype, device=t.device),
+            atol=1e-6,
+            rtol=0,
+        ):
             raise ValueError("transition rows must sum to one")
         return pi / pi.sum(), t
 

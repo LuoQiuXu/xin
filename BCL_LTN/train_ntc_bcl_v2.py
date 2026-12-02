@@ -105,6 +105,13 @@ from BCL_LTN.ntc_bcl_v21_lsrg import (
     SampleReliabilityCache,
     build_g5_config,
 )
+from BCL_LTN.ntc_bcl_v22_anti_mem import (
+    VALID_V22_MODES,
+    EvalTeacherProbabilityCache,
+    PostMilestoneAntiMemConfig,
+    build_v22_config,
+    compute_reconciled_forward_and_consistency,
+)
 from BCL_LTN.train_noisy_bcl import (
     FIXED_INDICES_SHA256,
     FIXED_TRAIN_SOURCE_SHA256,
@@ -402,11 +409,21 @@ def sgd_step_v2(
     prototype_input_mode: str,
     fc_sample_weights: Optional[torch.Tensor] = None,
     bcl_reliability_gate: Optional[torch.Tensor] = None,
+    v22_cfg: Optional[PostMilestoneAntiMemConfig] = None,
+    v22_active: bool = False,
+    v22_teacher_bal_probs: Optional[torch.Tensor] = None,
     smoke: bool = False,
 ) -> Dict[str, object]:
     """Run one matched 3-view FP32 forward-backward-SGD step and update EMA teacher."""
     if prototype_input_mode not in ("direction", "raw"):
         raise ValueError("prototype_input_mode must be 'direction' or 'raw'")
+    if v22_active:
+        if v22_cfg is None or not v22_cfg.enabled:
+            raise ValueError("v22_active=True requires an enabled PostMilestoneAntiMemConfig")
+        if v22_teacher_bal_probs is None:
+            raise ValueError("v22_active=True requires v22_teacher_bal_probs")
+        if fc_sample_weights is not None:
+            raise ValueError("v22 post-milestone mode cannot be combined with G5 fc_sample_weights")
     observed = observed.to(device, non_blocking=True)
     gpu_views = [v.to(device, non_blocking=True) for v in views]
     batch_size = int(observed.shape[0])
@@ -450,8 +467,30 @@ def sgd_step_v2(
             return_diagnostics=True,
         )
 
-    lc_loss = correction(v1_logits, observed, sample_weights=fc_sample_weights)
-    total_loss = compose_group_loss("BCL", lc_loss, bcl_loss)
+    if v22_active:
+        assert v22_cfg is not None and v22_teacher_bal_probs is not None
+        lc_loss, cons_loss, v22_diag = compute_reconciled_forward_and_consistency(
+            v1_logits,
+            v22_teacher_bal_probs,
+            observed,
+            correction,
+            v22_cfg,
+        )
+        total_loss = (
+            compose_group_loss("BCL", lc_loss, bcl_loss)
+            + float(v22_cfg.consistency_weight) * cons_loss
+        )
+        ema_decay_step: Optional[float] = float(v22_cfg.post_freeze_ema_decay)
+    else:
+        lc_loss = correction(v1_logits, observed, sample_weights=fc_sample_weights)
+        total_loss = compose_group_loss("BCL", lc_loss, bcl_loss)
+        v22_diag = {
+            "loss_cons": 0.0,
+            "v22_s_ratio_mean": 1.0,
+            "v22_beta_mean": 0.0,
+            "v22_agree_fraction": 1.0,
+        }
+        ema_decay_step = None
 
     loss_vec = torch.stack((lc_loss.detach(), bcl_loss.detach(), total_loss.detach()))
     if (
@@ -483,7 +522,7 @@ def sgd_step_v2(
         before = {name: p.detach().clone() for name, p in parameters.items()}
 
     optimizer.step()
-    ema_alpha = ema_teacher.update(model)
+    ema_alpha = ema_teacher.update(model, decay_override=ema_decay_step)
 
     result: Dict[str, object] = {
         "loss_lc": float(loss_vec[0].item()),
@@ -492,6 +531,7 @@ def sgd_step_v2(
         "observed_correct": int((v1_logits.detach().argmax(1) == observed).sum().item()),
         "ema_alpha": float(ema_alpha),
         **bcl_diag,
+        **v22_diag,
     }
     if smoke:
         flat_after = torch.cat([p.detach().flatten() for p in parameters.values()])
@@ -966,6 +1006,7 @@ def run_gpu_smoke(
     """Run 1-batch FP32 Smoke on both warmup (ramp=0) and semantic (ramp>0) + EM check."""
     torch.cuda.empty_cache()
     g5_cfg = build_g5_config(args)
+    v22_cfg = build_v22_config(args)
     seed_val = int(getattr(args, "seed", SEED))
     expected_init_sha = str(
         provenance.get("init_model_state_sha256")
@@ -1206,6 +1247,76 @@ def run_gpu_smoke(
         )
         del model, ema_teacher, correction, contrastive, optimizer
 
+    if v22_cfg.enabled and g5_smoke_em is not None:
+        s_probs, s_pi, s_t = g5_smoke_em
+        model, ema_teacher, correction, contrastive, optimizer, _, _ = build_training_objects(
+            init_state,
+            observed_counts,
+            args,
+            device,
+            expected_init_sha256=expected_init_sha,
+        )
+        correction.update_transition_and_prior(s_pi, s_t)
+        v22_cache = EvalTeacherProbabilityCache(
+            dataset.indices, torch.from_numpy(dataset.observed).long()
+        )
+        v22_cache.update(epoch=max(1, args.warmup_epochs), teacher_probs=s_probs)
+        calls = watch_calls(model, optimizer)
+        loader, generator = make_train_loader(dataset)
+        ep_idx = max(1, v22_cfg.start_epoch - 1)
+        epoch_seed, lr = seed_epoch(ep_idx, generator, optimizer, seed=seed_val)
+        views, observed, indices = next(iter(loader))
+        v22_batch = v22_cache.lookup_batch(indices, observed)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        t0 = time.perf_counter()
+        step = sgd_step_v2(
+            model,
+            ema_teacher,
+            views,
+            observed,
+            correction,
+            contrastive,
+            optimizer,
+            device,
+            semantic_ramp=1.0,
+            q_temperature=args.q_temperature,
+            prototype_input_mode=args.prototype_input_mode,
+            v22_cfg=v22_cfg,
+            v22_active=True,
+            v22_teacher_bal_probs=v22_batch,
+            smoke=True,
+        )
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        elapsed = time.perf_counter() - t0
+        if abs(float(step["ema_alpha"]) - float(v22_cfg.post_freeze_ema_decay)) > 1e-12:
+            raise RuntimeError(
+                f"v22 post-freeze EMA decay mismatch: got {step['ema_alpha']}, expected {v22_cfg.post_freeze_ema_decay}"
+            )
+        if not 0.0 <= float(step["v22_beta_mean"]) <= float(v22_cfg.beta_max) + 1e-6:
+            raise RuntimeError(f"v22_beta_mean out of bounds: {step['v22_beta_mean']}")
+        if truth_gate.opens or truth_gate.denied or test_gate.opens or test_gate.denied:
+            raise RuntimeError("Isolation gate violated during v22 GPU Smoke")
+        records["v22_active"] = {
+            "passed": True,
+            "v22_mode": v22_cfg.mode,
+            "epoch_index": ep_idx,
+            "epoch_seed": epoch_seed,
+            "lr": lr,
+            "semantic_ramp": 1.0,
+            "identity": batch_identity(views, observed, indices),
+            "actual_calls": dict(calls),
+            "seconds": elapsed,
+            **step,
+        }
+        print(
+            f"[SMOKE v22:active({v22_cfg.mode})] LC={step['loss_lc']:.4f} Cons={step['loss_cons']:.4f} "
+            f"BCL={step['loss_bcl']:.4f} beta={step['v22_beta_mean']:.3f} ema_alpha={step['ema_alpha']:.4f}",
+            flush=True,
+        )
+        del model, ema_teacher, correction, contrastive, optimizer
+
     summary = {
         "passed": True,
         "regime": args.regime,
@@ -1304,7 +1415,7 @@ def restore_training_state_from_checkpoint(
 
     cur_prior = torch.as_tensor(ckpt["estimated_clean_prior"], dtype=torch.float64)
     cur_transition = torch.as_tensor(ckpt["estimated_transition"], dtype=torch.float64)
-    correction.update_transition_and_prior(cur_prior.to(device), cur_transition.to(device))
+    correction.update_transition_and_prior(cur_prior, cur_transition)
 
     if isinstance(controller, A3SoftNoJSController):
         if "module_a_state" not in ckpt:
@@ -1675,6 +1786,8 @@ def write_v2_report(
     )
     g5_mode = str(getattr(args, "g5_mode", "off"))
     is_g5 = (not is_legacy) and (g5_mode != "off")
+    v22_mode = str(getattr(args, "post_milestone_mode", "off"))
+    is_v22 = (not is_legacy) and (v22_mode != "off" or bool(getattr(args, "v22_stabilized", False)))
     is_g3e = (
         not is_legacy
         and not is_g4
@@ -1689,14 +1802,28 @@ def write_v2_report(
         "Legacy"
         if is_legacy
         else (
-            g5_tags.get(g5_mode)
-            if is_g5
+            "Stabilized"
+            if is_v22
             else (
-                "Estimator-only"
-                if is_a3_soft
-                else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
+                g5_tags.get(g5_mode)
+                if is_g5
+                else (
+                    "Estimator-only"
+                    if is_a3_soft
+                    else ("G4" if is_g4 else ("G3-E" if is_g3e else "G3"))
+                )
             )
         )
+    )
+    v22_line = (
+        f"- Module v2.2 (`{v22_mode}`): starting Ep `{getattr(args, 'post_milestone_start_epoch', 161)}` "
+        f"(post_freeze_ema_decay=`{getattr(args, 'post_freeze_ema_decay', 0.9985)}`, "
+        f"beta_max=`{getattr(args, 'v22_beta_max', 0.85)}`, "
+        f"agreement_power=`{getattr(args, 'v22_agreement_power', 1.0)}`, "
+        f"consistency_weight=`{getattr(args, 'v22_consistency_weight', 0.50)}`, "
+        f"consistency_temperature=`{getattr(args, 'v22_consistency_temperature', 1.0)}`)."
+        if is_v22
+        else None
     )
     cal_t_source = "not_applied_legacy_v2" if is_legacy else ("effective" if (is_g4 or is_g3e) else "raw")
     g5_line = (
@@ -1752,7 +1879,7 @@ def write_v2_report(
         ]
     else:
         lines = [
-            f"# NTC-BCL v2.1 {version_tag} Report — {args.regime}",
+            f"# NTC-BCL {'v2.2' if is_v22 else 'v2.1'} {version_tag} Report — {args.regime}",
             "",
             f"- Seed: `{getattr(args, 'seed', SEED)}`",
             f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
@@ -1760,6 +1887,7 @@ def write_v2_report(
             f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
             f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + {blend_desc}",
             module_a_line,
+            *( (v22_line,) if v22_line is not None else () ),
             *( (g5_line,) if g5_line is not None else () ),
             "",
         ]
@@ -1970,15 +2098,19 @@ def write_v2_report(
         "NTC_BCL_V2_LEGACY_REPORT.md"
         if is_legacy
         else (
-            g5_report_names[g5_mode]
-            if is_g5
+            "NTC_BCL_V22_STABILIZED_REPORT.md"
+            if is_v22
             else (
-                "NTC_BCL_V21_ESTIMATOR_ONLY_REPORT.md"
-                if is_a3_soft
+                g5_report_names[g5_mode]
+                if is_g5
                 else (
-                    "NTC_BCL_V21_G4_REPORT.md"
-                    if is_g4
-                    else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+                    "NTC_BCL_V21_ESTIMATOR_ONLY_REPORT.md"
+                    if is_a3_soft
+                    else (
+                        "NTC_BCL_V21_G4_REPORT.md"
+                        if is_g4
+                        else ("NTC_BCL_V21_G3E_REPORT.md" if is_g3e else "NTC_BCL_V21_G3_REPORT.md")
+                    )
                 )
             )
         )
@@ -1996,6 +2128,7 @@ def collect_source_provenance() -> Dict[str, object]:
         "BCL_LTN/mg_dtdd_detector.py",
         "BCL_LTN/ntc_bcl_v21_lsrg.py",
         "BCL_LTN/ntc_bcl_v21_a3_soft.py",
+        "BCL_LTN/ntc_bcl_v22_anti_mem.py",
     )
     git_branch = subprocess.check_output(
         ["git", "branch", "--show-current"], cwd=ROOT, text=True
@@ -2023,6 +2156,10 @@ def resolve_method_mode(args: argparse.Namespace) -> str:
     """Return canonical method label for paired auditing and provenance."""
     if bool(getattr(args, "legacy_v2_em", False)):
         return "legacy_v2"
+    if bool(getattr(args, "v22_stabilized", False)) or (
+        getattr(args, "post_milestone_mode", "off") != "off"
+    ):
+        return "v22_stabilized"
     if bool(getattr(args, "estimator_only", False)) or (
         getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous"
     ):
@@ -2059,15 +2196,23 @@ def train_v2(args: argparse.Namespace) -> None:
     )
     cal_transition_source = resolve_calibration_transition_source(args)
     g5_cfg = build_g5_config(args)
+    v22_cfg = build_v22_config(args)
+    resume_ckpt_path = getattr(args, "resume_checkpoint", None)
+    if resume_ckpt_path is not None and not bool(getattr(args, "skip_test", False)):
+        raise ValueError("--resume-checkpoint requires --skip-test (official TEST requires full pass)")
     if is_legacy:
         if getattr(args, "estimator_only", False):
             raise ValueError("--legacy-v2-em and --estimator-only are mutually exclusive")
+        if getattr(args, "v22_stabilized", False) or v22_cfg.enabled:
+            raise ValueError("--legacy-v2-em cannot be combined with v2.2 post-milestone mode")
         if getattr(args, "module_a_mode", "none") != "none":
             raise ValueError("--legacy-v2-em requires --module-a-mode none")
         if g5_cfg.enabled:
             raise ValueError("--legacy-v2-em requires --g5-mode off")
     if getattr(args, "estimator_only", False) and g5_cfg.enabled:
         raise ValueError("Estimator-only mode requires G5 to be OFF")
+    if v22_cfg.enabled and g5_cfg.enabled:
+        raise ValueError("v2.2 post-milestone mode requires G5 to be OFF")
     init_state, init_meta = verified_paired_initialization(args.base_root, seed_val)
     method_mode = resolve_method_mode(args)
     paired_group_id = resolve_paired_group_id(args.regime, seed_val)
@@ -2091,6 +2236,8 @@ def train_v2(args: argparse.Namespace) -> None:
         "legacy_v2_em": is_legacy,
         "module_a_mode": getattr(args, "module_a_mode", "none"),
         "g5_mode": g5_cfg.mode,
+        "v22_mode": v22_cfg.mode,
+        "resumed_from_checkpoint": str(resume_ckpt_path) if resume_ckpt_path is not None else None,
         "init": init_meta,
         "hyperparams": {
             "seed": seed_val,
@@ -2135,6 +2282,8 @@ def train_v2(args: argparse.Namespace) -> None:
             "g5_cc_min_anchor_mass": g5_cfg.cc_min_anchor_mass,
             "g5_cc_many_count_threshold": g5_cfg.cc_many_count_threshold,
             "g5_cc_few_count_threshold": g5_cfg.cc_few_count_threshold,
+            "v22_stabilized": bool(getattr(args, "v22_stabilized", False)),
+            "v22_config": v22_cfg.to_dict(),
         },
     }
     if getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous":
@@ -2208,6 +2357,7 @@ def train_v2(args: argparse.Namespace) -> None:
     loader, generator = make_train_loader(dataset)
     obs_tensor = torch.from_numpy(dataset.observed).long()
     g5_cache = SampleReliabilityCache(dataset.indices, obs_tensor) if g5_cfg.enabled else None
+    v22_cache = EvalTeacherProbabilityCache(dataset.indices, obs_tensor) if v22_cfg.enabled else None
     sorted_indices = np.sort(dataset.indices)
 
     ckpt_epochs = sorted(
@@ -2221,16 +2371,35 @@ def train_v2(args: argparse.Namespace) -> None:
     prev_raw_t_for_legacy: Optional[torch.Tensor] = None
 
     total_updates = 0
+    start_epoch_index = 0
+    if resume_ckpt_path is not None:
+        cur_prior, cur_transition, resumed_epoch, total_updates = restore_training_state_from_checkpoint(
+            resume_ckpt_path,
+            model=model,
+            ema_teacher=ema_teacher,
+            optimizer=optimizer,
+            generator=generator,
+            correction=correction,
+            device=device,
+            controller=controller,
+        )
+        if resumed_epoch <= 0 or resumed_epoch >= args.epochs:
+            raise ValueError(
+                f"resumed_epoch={resumed_epoch} must be in [1, {args.epochs - 1}]"
+            )
+        start_epoch_index = int(resumed_epoch)
+        provenance["resumed_from_epoch"] = int(resumed_epoch)
+
     started = time.perf_counter()
     with (args.output / "history.jsonl").open("x", encoding="utf-8") as log_file:
-        for epoch_index in range(args.epochs):
+        for epoch_index in range(start_epoch_index, args.epochs):
             epoch = epoch_index + 1
             epoch_seed, lr = seed_epoch(epoch_index, generator, optimizer, seed=seed_val)
             ramp = semantic_ramp_for_epoch(
                 epoch_index, args.warmup_epochs, args.semantic_ramp_epochs
             )
             prev_calls = calls.copy()
-            loss_sums = np.zeros(3, dtype=np.float64)
+            loss_sums = np.zeros(4, dtype=np.float64)
             q_entropy_sum = 0.0
             pos_mass_sum = 0.0
             inst_mass_min = float("inf")
@@ -2238,11 +2407,22 @@ def train_v2(args: argparse.Namespace) -> None:
             g5_gate_sum = 0.0
             g5_gate_min = float("inf")
             g5_eff_rel_sum = 0.0
+            v22_s_ratio_sum = 0.0
+            v22_beta_sum = 0.0
+            v22_agree_sum = 0.0
             denom_min = float("inf")
             seen = correct = 0
             all_indices = []
             label_counts = np.zeros(K, dtype=np.int64)
             use_g5_this_epoch = g5_cfg.enabled and (epoch >= g5_cfg.start_epoch)
+            use_v22_this_epoch = v22_cfg.is_active_for_epoch(epoch)
+            if use_v22_this_epoch:
+                assert v22_cache is not None
+                if not v22_cache.is_initialized:
+                    init_probs, _ = evaluate_deterministic_train_probabilities(
+                        ema_teacher.model, dataset, device
+                    )
+                    v22_cache.update(epoch=max(0, epoch - 1), teacher_probs=init_probs)
 
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
@@ -2254,12 +2434,16 @@ def train_v2(args: argparse.Namespace) -> None:
                 label_counts += np.bincount(observed.numpy(), minlength=K)
                 fc_weights = None
                 bcl_gate = None
+                v22_probs = None
                 if use_g5_this_epoch:
                     g_batch, _ = g5_cache.lookup_batch(indices, observed)
                     if g5_cfg.use_fc_weight:
                         fc_weights = g_batch
                     if g5_cfg.use_bcl_gate:
                         bcl_gate = g_batch
+                if use_v22_this_epoch:
+                    assert v22_cache is not None
+                    v22_probs = v22_cache.lookup_batch(indices, observed)
                 step = sgd_step_v2(
                     model,
                     ema_teacher,
@@ -2274,9 +2458,12 @@ def train_v2(args: argparse.Namespace) -> None:
                     prototype_input_mode=args.prototype_input_mode,
                     fc_sample_weights=fc_weights,
                     bcl_reliability_gate=bcl_gate,
+                    v22_cfg=v22_cfg,
+                    v22_active=use_v22_this_epoch,
+                    v22_teacher_bal_probs=v22_probs,
                 )
                 bs = len(observed)
-                loss_sums += np.asarray([step["loss_lc"], step["loss_bcl"], step["loss_total"]]) * bs
+                loss_sums += np.asarray([step["loss_lc"], step["loss_bcl"], step["loss_total"], step["loss_cons"]]) * bs
                 q_entropy_sum += step["q_entropy_mean"] * bs
                 pos_mass_sum += step["anchor_positive_mass_mean"] * bs
                 inst_mass_min = min(inst_mass_min, float(step["instance_positive_mass_min"]))
@@ -2284,6 +2471,9 @@ def train_v2(args: argparse.Namespace) -> None:
                 g5_gate_sum += float(step["g5_gate_mean"]) * bs
                 g5_gate_min = min(g5_gate_min, float(step["g5_gate_min"]))
                 g5_eff_rel_sum += float(step["g5_effective_reliability_mean"]) * bs
+                v22_s_ratio_sum += float(step["v22_s_ratio_mean"]) * bs
+                v22_beta_sum += float(step["v22_beta_mean"]) * bs
+                v22_agree_sum += float(step["v22_agree_fraction"]) * bs
                 denom_min = min(denom_min, step["denominator_weight_min"])
                 correct += step["observed_correct"]
                 seen += bs
@@ -2395,6 +2585,8 @@ def train_v2(args: argparse.Namespace) -> None:
                         **snap_extra,
                     )
                 g5_meta = None
+                if v22_cache is not None:
+                    v22_cache.update(epoch=epoch, teacher_probs=teacher_probs)
                 if g5_cfg.enabled and epoch >= g5_cfg.init_em_epoch:
                     g5_meta = g5_cache.update_from_em(
                         epoch=epoch,
@@ -2508,6 +2700,7 @@ def train_v2(args: argparse.Namespace) -> None:
                 "loss_lc": float(loss_sums[0] / seen),
                 "loss_bcl": float(loss_sums[1] / seen),
                 "loss_total": float(loss_sums[2] / seen),
+                "loss_cons": float(loss_sums[3] / seen),
                 "observed_accuracy_percent": 100.0 * correct / seen,
                 "q_entropy_mean": float(q_entropy_sum / seen),
                 "anchor_positive_mass_mean": float(pos_mass_sum / seen),
@@ -2518,6 +2711,11 @@ def train_v2(args: argparse.Namespace) -> None:
                 "g5_gate_mean": float(g5_gate_sum / seen),
                 "g5_gate_min": float(g5_gate_min),
                 "g5_effective_reliability_mean": float(g5_eff_rel_sum / seen),
+                "v22_mode": v22_cfg.mode,
+                "v22_active": use_v22_this_epoch,
+                "v22_s_ratio_mean": float(v22_s_ratio_sum / seen),
+                "v22_beta_mean": float(v22_beta_sum / seen),
+                "v22_agree_fraction": float(v22_agree_sum / seen),
                 "denominator_weight_min": float(denom_min),
                 "prototype_health": {
                     "classifier_weight_norm_min": proto_health["classifier_weight_norm_min"],
@@ -2852,10 +3050,47 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--g5-cc-min-anchor-mass", type=float, default=10.0)
     parser.add_argument("--g5-cc-many-count-threshold", type=float, default=100.0)
     parser.add_argument("--g5-cc-few-count-threshold", type=float, default=20.0)
+    parser.add_argument(
+        "--v22-stabilized",
+        action="store_true",
+        help="Enable unified NTC-BCL v2.2 (v2.1 Estimator-only + post-milestone Slow-EMA, Teacher-Reconciled Forward Loss, and Balanced KL Consistency).",
+    )
+    parser.add_argument(
+        "--post-milestone-mode",
+        choices=VALID_V22_MODES,
+        default="off",
+        action=_ExplicitStrAction,
+    )
+    parser.add_argument("--post-milestone-start-epoch", type=int, default=161)
+    parser.add_argument("--post-freeze-ema-decay", type=float, default=0.996)
+    parser.add_argument("--v22-beta-max", type=float, default=0.60)
+    parser.add_argument("--v22-agreement-power", type=float, default=2.0)
+    parser.add_argument("--v22-consistency-weight", type=float, default=0.15)
+    parser.add_argument("--v22-consistency-temperature", type=float, default=1.0)
+    parser.add_argument(
+        "--resume-checkpoint",
+        type=Path,
+        default=None,
+        help="Optional checkpoint path to resume branch experiments (--skip-test required).",
+    )
     args = parser.parse_args(argv)
+    if args.resume_checkpoint is not None and not args.skip_test:
+        raise ValueError("--resume-checkpoint requires --skip-test (official TEST requires full 200-epoch pass)")
+    if args.v22_stabilized:
+        if args.legacy_v2_em:
+            raise ValueError("--legacy-v2-em and --v22-stabilized are mutually exclusive")
+        if (
+            getattr(args, "_post_milestone_mode_explicit", False)
+            and args.post_milestone_mode != "reconciled_cons"
+        ):
+            raise ValueError("--v22-stabilized requires --post-milestone-mode reconciled_cons")
+        args.estimator_only = True
+        args.post_milestone_mode = "reconciled_cons"
     if args.legacy_v2_em:
         if args.estimator_only:
             raise ValueError("--legacy-v2-em and --estimator-only are mutually exclusive")
+        if args.post_milestone_mode != "off":
+            raise ValueError("--legacy-v2-em requires --post-milestone-mode off")
         if args.g5_mode != "off":
             raise ValueError("--legacy-v2-em requires --g5-mode off")
         if args.module_a_mode != "none":
@@ -2888,6 +3123,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
             args.prior_min_count = 5.0
     if args.module_a_mode == "a3_soft_nojs_continuous" and args.g5_mode != "off":
         raise ValueError("A3_soft_noJS_continuous Estimator-only mode requires --g5-mode off")
+    if args.post_milestone_mode != "off" and args.g5_mode != "off":
+        raise ValueError("v2.2 post-milestone mode requires --g5-mode off")
     return args
 
 
