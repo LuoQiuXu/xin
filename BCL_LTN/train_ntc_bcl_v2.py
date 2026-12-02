@@ -106,6 +106,7 @@ from BCL_LTN.ntc_bcl_v21_lsrg import (
     build_g5_config,
 )
 from BCL_LTN.ntc_bcl_v22_anti_mem import (
+    VALID_GATE_RELIABILITY_MODES,
     VALID_V22_MODES,
     EvalTeacherProbabilityCache,
     PostMilestoneAntiMemConfig,
@@ -412,6 +413,8 @@ def sgd_step_v2(
     v22_cfg: Optional[PostMilestoneAntiMemConfig] = None,
     v22_active: bool = False,
     v22_teacher_bal_probs: Optional[torch.Tensor] = None,
+    v22_sample_stable: Optional[torch.Tensor] = None,
+    v22_class_anchor_support: Optional[torch.Tensor] = None,
     smoke: bool = False,
 ) -> Dict[str, object]:
     """Run one matched 3-view FP32 forward-backward-SGD step and update EMA teacher."""
@@ -475,6 +478,8 @@ def sgd_step_v2(
             observed,
             correction,
             v22_cfg,
+            sample_stable_mask=v22_sample_stable,
+            class_anchor_support=v22_class_anchor_support,
         )
         total_loss = (
             compose_group_loss("BCL", lc_loss, bcl_loss)
@@ -487,8 +492,13 @@ def sgd_step_v2(
         v22_diag = {
             "loss_cons": 0.0,
             "v22_s_ratio_mean": 1.0,
+            "v22_raw_beta_mean": 0.0,
             "v22_beta_mean": 0.0,
             "v22_agree_fraction": 1.0,
+            "v22_rel_conf_mean": 1.0,
+            "v22_rel_stable_mean": 1.0,
+            "v22_rel_support_mean": 1.0,
+            "v22_stable_fraction": 1.0,
         }
         ema_decay_step = None
 
@@ -1014,6 +1024,7 @@ def run_gpu_smoke(
         or state_dict_sha256(init_state)
     )
     g5_smoke_em: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None
+    v22_smoke_anchor: Optional[torch.Tensor] = None
     records = {}
     for phase_name, epoch_idx, ramp_val in (
         ("warmup_instance", 0, 0.0),
@@ -1093,6 +1104,7 @@ def run_gpu_smoke(
             new_t = upd["new_transition"]
             correction.update_transition_and_prior(new_pi, new_t)
             g5_smoke_em = (probs.detach().clone(), new_pi.detach().clone(), new_t.detach().clone())
+            v22_smoke_anchor = est.anchor_support.detach().clone()
             health = measure_prototype_and_classifier_health(
                 model.classifier.weight, model.prototype_mlp
             )
@@ -1260,13 +1272,21 @@ def run_gpu_smoke(
         v22_cache = EvalTeacherProbabilityCache(
             dataset.indices, torch.from_numpy(dataset.observed).long()
         )
-        v22_cache.update(epoch=max(1, args.warmup_epochs), teacher_probs=s_probs)
+        warm_ep = max(2, args.warmup_epochs)
+        prev_ep = max(1, warm_ep - max(1, int(args.estimate_interval)))
+        v22_cache.update(epoch=prev_ep, teacher_probs=s_probs, anchor_support=v22_smoke_anchor)
+        v22_cache.update(epoch=warm_ep, teacher_probs=s_probs, anchor_support=v22_smoke_anchor)
         calls = watch_calls(model, optimizer)
         loader, generator = make_train_loader(dataset)
-        ep_idx = max(1, v22_cfg.start_epoch - 1)
+        ep_idx = max(warm_ep, v22_cfg.start_epoch - 1)
         epoch_seed, lr = seed_epoch(ep_idx, generator, optimizer, seed=seed_val)
         views, observed, indices = next(iter(loader))
-        v22_batch = v22_cache.lookup_batch(indices, observed)
+        v22_batch, v22_stab, v22_anc = v22_cache.lookup_batch_with_reliability(
+            indices,
+            observed,
+            current_epoch=ep_idx + 1,
+            require_causal_history=(v22_cfg.gate_reliability_mode != "off"),
+        )
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         t0 = time.perf_counter()
@@ -1285,6 +1305,8 @@ def run_gpu_smoke(
             v22_cfg=v22_cfg,
             v22_active=True,
             v22_teacher_bal_probs=v22_batch,
+            v22_sample_stable=v22_stab,
+            v22_class_anchor_support=v22_anc,
             smoke=True,
         )
         if device.type == "cuda":
@@ -1301,6 +1323,7 @@ def run_gpu_smoke(
         records["v22_active"] = {
             "passed": True,
             "v22_mode": v22_cfg.mode,
+            "gate_reliability_mode": v22_cfg.gate_reliability_mode,
             "epoch_index": ep_idx,
             "epoch_seed": epoch_seed,
             "lr": lr,
@@ -1308,6 +1331,7 @@ def run_gpu_smoke(
             "identity": batch_identity(views, observed, indices),
             "actual_calls": dict(calls),
             "seconds": elapsed,
+            "v22_cache_leakage_audit": v22_cache.export_leakage_audit(),
             **step,
         }
         print(
@@ -1816,11 +1840,11 @@ def write_v2_report(
         )
     )
     v22_line = (
-        f"- Module v2.2 (`{v22_mode}`): starting Ep `{getattr(args, 'post_milestone_start_epoch', 161)}` "
-        f"(post_freeze_ema_decay=`{getattr(args, 'post_freeze_ema_decay', 0.9985)}`, "
-        f"beta_max=`{getattr(args, 'v22_beta_max', 0.85)}`, "
-        f"agreement_power=`{getattr(args, 'v22_agreement_power', 1.0)}`, "
-        f"consistency_weight=`{getattr(args, 'v22_consistency_weight', 0.50)}`, "
+        f"- Module v2.2 (`{v22_mode}`, gate_reliability=`{getattr(args, 'v22_gate_reliability_mode', 'off')}`): starting Ep `{getattr(args, 'post_milestone_start_epoch', 161)}` "
+        f"(post_freeze_ema_decay=`{getattr(args, 'post_freeze_ema_decay', 0.996)}`, "
+        f"beta_max=`{getattr(args, 'v22_beta_max', 0.60)}`, "
+        f"agreement_power=`{getattr(args, 'v22_agreement_power', 2.0)}`, "
+        f"consistency_weight=`{getattr(args, 'v22_consistency_weight', 0.15)}`, "
         f"consistency_temperature=`{getattr(args, 'v22_consistency_temperature', 1.0)}`)."
         if is_v22
         else None
@@ -2159,6 +2183,11 @@ def resolve_method_mode(args: argparse.Namespace) -> str:
     if bool(getattr(args, "v22_stabilized", False)) or (
         getattr(args, "post_milestone_mode", "off") != "off"
     ):
+        gate_rel = str(getattr(args, "v22_gate_reliability_mode", "off"))
+        if gate_rel == "r1":
+            return "v23_r1_gate_reliability"
+        if gate_rel == "r2":
+            return "v23_r2_gate_reliability_support"
         return "v22_stabilized"
     if bool(getattr(args, "estimator_only", False)) or (
         getattr(args, "module_a_mode", "none") == "a3_soft_nojs_continuous"
@@ -2408,8 +2437,13 @@ def train_v2(args: argparse.Namespace) -> None:
             g5_gate_min = float("inf")
             g5_eff_rel_sum = 0.0
             v22_s_ratio_sum = 0.0
+            v22_raw_beta_sum = 0.0
             v22_beta_sum = 0.0
             v22_agree_sum = 0.0
+            v22_rel_conf_sum = 0.0
+            v22_rel_stable_sum = 0.0
+            v22_rel_support_sum = 0.0
+            v22_stable_sum = 0.0
             denom_min = float("inf")
             seen = correct = 0
             all_indices = []
@@ -2422,7 +2456,11 @@ def train_v2(args: argparse.Namespace) -> None:
                     init_probs, _ = evaluate_deterministic_train_probabilities(
                         ema_teacher.model, dataset, device
                     )
-                    v22_cache.update(epoch=max(0, epoch - 1), teacher_probs=init_probs)
+                    v22_cache.update(
+                        epoch=max(0, epoch - 1),
+                        teacher_probs=init_probs,
+                        anchor_support=None,
+                    )
 
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
@@ -2435,6 +2473,8 @@ def train_v2(args: argparse.Namespace) -> None:
                 fc_weights = None
                 bcl_gate = None
                 v22_probs = None
+                v22_stable = None
+                v22_anchor = None
                 if use_g5_this_epoch:
                     g_batch, _ = g5_cache.lookup_batch(indices, observed)
                     if g5_cfg.use_fc_weight:
@@ -2443,7 +2483,12 @@ def train_v2(args: argparse.Namespace) -> None:
                         bcl_gate = g_batch
                 if use_v22_this_epoch:
                     assert v22_cache is not None
-                    v22_probs = v22_cache.lookup_batch(indices, observed)
+                    v22_probs, v22_stable, v22_anchor = v22_cache.lookup_batch_with_reliability(
+                        indices,
+                        observed,
+                        current_epoch=epoch,
+                        require_causal_history=(v22_cfg.gate_reliability_mode != "off"),
+                    )
                 step = sgd_step_v2(
                     model,
                     ema_teacher,
@@ -2461,6 +2506,8 @@ def train_v2(args: argparse.Namespace) -> None:
                     v22_cfg=v22_cfg,
                     v22_active=use_v22_this_epoch,
                     v22_teacher_bal_probs=v22_probs,
+                    v22_sample_stable=v22_stable,
+                    v22_class_anchor_support=v22_anchor,
                 )
                 bs = len(observed)
                 loss_sums += np.asarray([step["loss_lc"], step["loss_bcl"], step["loss_total"], step["loss_cons"]]) * bs
@@ -2472,8 +2519,13 @@ def train_v2(args: argparse.Namespace) -> None:
                 g5_gate_min = min(g5_gate_min, float(step["g5_gate_min"]))
                 g5_eff_rel_sum += float(step["g5_effective_reliability_mean"]) * bs
                 v22_s_ratio_sum += float(step["v22_s_ratio_mean"]) * bs
+                v22_raw_beta_sum += float(step["v22_raw_beta_mean"]) * bs
                 v22_beta_sum += float(step["v22_beta_mean"]) * bs
                 v22_agree_sum += float(step["v22_agree_fraction"]) * bs
+                v22_rel_conf_sum += float(step["v22_rel_conf_mean"]) * bs
+                v22_rel_stable_sum += float(step["v22_rel_stable_mean"]) * bs
+                v22_rel_support_sum += float(step["v22_rel_support_mean"]) * bs
+                v22_stable_sum += float(step["v22_stable_fraction"]) * bs
                 denom_min = min(denom_min, step["denominator_weight_min"])
                 correct += step["observed_correct"]
                 seen += bs
@@ -2586,7 +2638,11 @@ def train_v2(args: argparse.Namespace) -> None:
                     )
                 g5_meta = None
                 if v22_cache is not None:
-                    v22_cache.update(epoch=epoch, teacher_probs=teacher_probs)
+                    v22_cache.update(
+                        epoch=epoch,
+                        teacher_probs=teacher_probs,
+                        anchor_support=est.anchor_support,
+                    )
                 if g5_cfg.enabled and epoch >= g5_cfg.init_em_epoch:
                     g5_meta = g5_cache.update_from_em(
                         epoch=epoch,
@@ -2712,10 +2768,16 @@ def train_v2(args: argparse.Namespace) -> None:
                 "g5_gate_min": float(g5_gate_min),
                 "g5_effective_reliability_mean": float(g5_eff_rel_sum / seen),
                 "v22_mode": v22_cfg.mode,
+                "v22_gate_reliability_mode": v22_cfg.gate_reliability_mode,
                 "v22_active": use_v22_this_epoch,
                 "v22_s_ratio_mean": float(v22_s_ratio_sum / seen),
+                "v22_raw_beta_mean": float(v22_raw_beta_sum / seen),
                 "v22_beta_mean": float(v22_beta_sum / seen),
                 "v22_agree_fraction": float(v22_agree_sum / seen),
+                "v22_rel_conf_mean": float(v22_rel_conf_sum / seen),
+                "v22_rel_stable_mean": float(v22_rel_stable_sum / seen),
+                "v22_rel_support_mean": float(v22_rel_support_sum / seen),
+                "v22_stable_fraction": float(v22_stable_sum / seen),
                 "denominator_weight_min": float(denom_min),
                 "prototype_health": {
                     "classifier_weight_norm_min": proto_health["classifier_weight_norm_min"],
@@ -2786,6 +2848,12 @@ def train_v2(args: argparse.Namespace) -> None:
     total_seconds = time.perf_counter() - started
     if truth_gate.opens or truth_gate.denied or test_gate.opens or test_gate.denied:
         raise RuntimeError("Isolation gate violated during training loop")
+
+    if v22_cache is not None:
+        leak_audit = v22_cache.export_leakage_audit()
+        if not bool(leak_audit["all_lookups_strictly_causal"]):
+            raise RuntimeError("v22_cache failed strict causal epoch audit")
+        json_dump(args.output / "v22_cache_leakage_audit.json", leak_audit)
 
     json_dump(args.output / "train_predictions_frozen.json", {"predictions": frozen_predictions})
     diag_summary = offline_truth_and_estimator_audit(
@@ -3067,6 +3135,15 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--v22-agreement-power", type=float, default=2.0)
     parser.add_argument("--v22-consistency-weight", type=float, default=0.15)
     parser.add_argument("--v22-consistency-temperature", type=float, default=1.0)
+    parser.add_argument(
+        "--v22-gate-reliability-mode",
+        choices=VALID_GATE_RELIABILITY_MODES,
+        default="off",
+    )
+    parser.add_argument("--v22-conf-threshold", type=float, default=0.50)
+    parser.add_argument("--v22-unstable-multiplier", type=float, default=0.25)
+    parser.add_argument("--v22-support-tau", type=float, default=4.0)
+    parser.add_argument("--v22-support-floor", type=float, default=0.25)
     parser.add_argument(
         "--resume-checkpoint",
         type=Path,

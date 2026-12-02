@@ -272,3 +272,129 @@ def test_correction_update_and_checkpoint_restore_device_safety(tmp_path: Path):
     )
     assert out_ep == 160 and out_upd == 6880
     assert torch.allclose(out_pi, pi_100) and torch.allclose(out_t, T_100)
+
+
+def test_v23_causal_cache_blocks_future_or_missing_history_and_logs_sha():
+    src = torch.tensor([3, 8, 12], dtype=torch.long)
+    obs = torch.tensor([0, 1, 2], dtype=torch.long)
+    cache = EvalTeacherProbabilityCache(src, obs)
+    probs_155 = torch.tensor(
+        [[0.8, 0.1, 0.1], [0.2, 0.7, 0.1], [0.2, 0.2, 0.6]],
+        dtype=torch.float32,
+    )
+    probs_160 = torch.tensor(
+        [[0.75, 0.15, 0.10], [0.60, 0.30, 0.10], [0.25, 0.20, 0.55]],
+        dtype=torch.float32,
+    )
+    anchor_160 = torch.tensor([1.0, 4.0, 8.0], dtype=torch.float32)
+
+    cache.update(epoch=155, teacher_probs=probs_155)
+    # Require causal stability fails when only 1 snapshot exists
+    with pytest.raises(RuntimeError):
+        cache.lookup_batch_with_reliability(
+            torch.tensor([3, 8]), torch.tensor([0, 1]), current_epoch=161, require_causal_history=True
+        )
+    # Non-monotonic epoch update rejected
+    with pytest.raises(RuntimeError):
+        cache.update(epoch=155, teacher_probs=probs_160)
+
+    cache.update(epoch=160, teacher_probs=probs_160, anchor_support=anchor_160)
+    # Same-epoch or future-cache query rejected
+    with pytest.raises(RuntimeError):
+        cache.lookup_batch_with_reliability(
+            torch.tensor([3, 8]), torch.tensor([0, 1]), current_epoch=160, require_causal_history=True
+        )
+
+    cur_p, stab, anc = cache.lookup_batch_with_reliability(
+        torch.tensor([12, 8, 3]), torch.tensor([2, 1, 0]), current_epoch=161, require_causal_history=True
+    )
+    assert torch.allclose(cur_p, probs_160[[2, 1, 0]])
+    # id 12: argmax 2->2 (True), id 8: argmax 1->0 (False), id 3: argmax 0->0 (True)
+    assert stab.tolist() == [True, False, True]
+    assert torch.allclose(anc, anchor_160)
+
+    audit = cache.export_leakage_audit()
+    assert audit["uses_oracle_truth"] is False
+    assert audit["all_lookups_strictly_causal"] is True
+    assert audit["num_updates"] == 2
+    assert audit["epoch_lookups"][0]["query_epoch"] == 161
+    assert audit["epoch_lookups"][0]["used_cur_epoch"] == 160
+    assert audit["epoch_lookups"][0]["used_prev_epoch"] == 155
+    assert len(audit["epoch_lookups"][0]["used_cur_sha256"]) == 64
+
+
+def test_v23_r1_and_r2_gate_reliability_exact_math():
+    corr = _sample_correction()
+    cfg_off = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons", beta_max=0.60, consistency_weight=0.15, gate_reliability_mode="off"
+    )
+    cfg_r1 = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons",
+        beta_max=0.60,
+        consistency_weight=0.15,
+        gate_reliability_mode="r1",
+        conf_threshold=0.50,
+        unstable_multiplier=0.25,
+    )
+    cfg_r2 = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons",
+        beta_max=0.60,
+        consistency_weight=0.15,
+        gate_reliability_mode="r2",
+        conf_threshold=0.50,
+        unstable_multiplier=0.25,
+        support_tau=4.0,
+        support_floor=0.25,
+    )
+    # Sample 0: low confidence p_max=0.40, unstable -> r_conf=0.80, r_stable=0.25, obs=2 (low anchor=0.8 -> r_sup=0.25)
+    # Sample 1: high confidence p_max=0.80, stable -> r_conf=1.0, r_stable=1.0, obs=0 (high anchor=6.0 -> r_sup=1.0)
+    teacher_probs = torch.tensor(
+        [[0.40, 0.35, 0.25], [0.10, 0.80, 0.10]],
+        dtype=torch.float32,
+    )
+    observed = torch.tensor([2, 0], dtype=torch.long)
+    stable_mask = torch.tensor([False, True], dtype=torch.bool)
+    anchor_support = torch.tensor([6.0, 4.0, 0.8], dtype=torch.float32)
+    v1_logits = torch.zeros_like(teacher_probs, requires_grad=True)
+
+    _, _, d_off = compute_reconciled_forward_and_consistency(v1_logits, teacher_probs, observed, corr, cfg_off)
+    lc_r1, cons_r1, d_r1 = compute_reconciled_forward_and_consistency(
+        v1_logits, teacher_probs, observed, corr, cfg_r1, sample_stable_mask=stable_mask
+    )
+    lc_r2, cons_r2, d_r2 = compute_reconciled_forward_and_consistency(
+        v1_logits,
+        teacher_probs,
+        observed,
+        corr,
+        cfg_r2,
+        sample_stable_mask=stable_mask,
+        class_anchor_support=anchor_support,
+    )
+    assert math.isfinite(float(lc_r1.item())) and math.isfinite(float(cons_r2.item()))
+    assert d_r1["v22_raw_beta_mean"] == pytest.approx(d_off["v22_beta_mean"], abs=1e-6)
+    assert d_r1["v22_beta_mean"] < d_off["v22_beta_mean"]
+    assert d_r2["v22_beta_mean"] < d_r1["v22_beta_mean"]
+    assert d_r1["v22_rel_conf_mean"] == pytest.approx((0.80 + 1.0) / 2.0, abs=1e-6)
+    assert d_r1["v22_rel_stable_mean"] == pytest.approx((0.25 + 1.0) / 2.0, abs=1e-6)
+    assert d_r1["v22_rel_support_mean"] == pytest.approx(1.0, abs=1e-6)
+    assert d_r2["v22_rel_support_mean"] == pytest.approx((0.25 + 1.0) / 2.0, abs=1e-6)
+
+
+def test_v23_cli_and_ablation_a0_a4_presets_isolated(tmp_path: Path):
+    args_r1 = train_mod.parse_args(
+        ["--regime", "cifar100n_real", "--output", str(tmp_path / "r1"), "--v22-stabilized", "--v22-gate-reliability-mode", "r1"]
+    )
+    args_r2 = train_mod.parse_args(
+        ["--regime", "cifar100n_real", "--output", str(tmp_path / "r2"), "--v22-stabilized", "--v22-gate-reliability-mode", "r2"]
+    )
+    assert train_mod.resolve_method_mode(args_r1) == "v23_r1_gate_reliability"
+    assert train_mod.resolve_method_mode(args_r2) == "v23_r2_gate_reliability_support"
+
+    from BCL_LTN.prepare_v22_ablation_and_lr_protocol import build_ablation_specs
+
+    specs = build_ablation_specs(seed=44)
+    assert [s["group"] for s in specs] == ["A0", "A1", "A2", "A3", "A4"]
+    for s in specs:
+        parsed = train_mod.parse_args(s["cli_args"])
+        assert getattr(parsed, "v22_gate_reliability_mode", "off") == "off"
+
