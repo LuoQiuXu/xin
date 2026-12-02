@@ -398,3 +398,129 @@ def test_v23_cli_and_ablation_a0_a4_presets_isolated(tmp_path: Path):
         parsed = train_mod.parse_args(s["cli_args"])
         assert getattr(parsed, "v22_gate_reliability_mode", "off") == "off"
 
+
+def test_v23_r2_narrow_support_tau25_exact_scaling_validation_and_cli(tmp_path: Path):
+    support = torch.tensor([0.76, 2.07, 1.17, 2.50, 3.08, 4.00], dtype=torch.float64)
+    expected = torch.tensor([0.304, 0.828, 0.468, 1.000, 1.000, 1.000], dtype=torch.float64)
+    scaled = (support / 2.5).clamp(0.25, 1.0)
+    assert torch.allclose(scaled, expected, atol=1e-12)
+    assert torch.allclose(
+        (torch.tensor([0.0, 0.10, 0.625], dtype=torch.float64) / 2.5).clamp(0.25, 1.0),
+        torch.tensor([0.25, 0.25, 0.25], dtype=torch.float64),
+        atol=1e-12,
+    )
+
+    pi = torch.full((6,), 1.0 / 6.0, dtype=torch.float64)
+    T = 0.7 * torch.eye(6, dtype=torch.float64) + 0.3 / 5.0 * (1.0 - torch.eye(6, dtype=torch.float64))
+    corr = EstimatedTransitionForwardCorrection(pi, T)
+
+    # Build 6 samples predicting class (i+1)%6 with p_max=0.80, observed class i -> identical s_ratio=0.04/0.80=0.05
+    teacher_probs = torch.full((6, 6), 0.04, dtype=torch.float32)
+    for i in range(6):
+        teacher_probs[i, (i + 1) % 6] = 0.80
+    observed = torch.arange(6, dtype=torch.long)
+    stable_mask = torch.ones(6, dtype=torch.bool)
+    v1_logits = torch.zeros_like(teacher_probs, requires_grad=True)
+
+    cfg_off = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons", gate_reliability_mode="off", support_tau=2.5
+    )
+    cfg_r1_t4 = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons", gate_reliability_mode="r1", support_tau=4.0
+    )
+    cfg_r1_t25 = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons", gate_reliability_mode="r1", support_tau=2.5
+    )
+    cfg_r2_t4 = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons", gate_reliability_mode="r2", support_tau=4.0, support_floor=0.25
+    )
+    cfg_r2_t25 = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons", gate_reliability_mode="r2", support_tau=2.5, support_floor=0.25
+    )
+    assert PostMilestoneAntiMemConfig().support_tau == pytest.approx(4.0)
+
+    lc_off, cons_off, d_off = compute_reconciled_forward_and_consistency(
+        v1_logits, teacher_probs, observed, corr, cfg_off
+    )
+    lc_off_ref, cons_off_ref, d_off_ref = compute_reconciled_forward_and_consistency(
+        v1_logits,
+        teacher_probs,
+        observed,
+        corr,
+        PostMilestoneAntiMemConfig(mode="reconciled_cons", gate_reliability_mode="off"),
+    )
+    assert torch.allclose(lc_off, lc_off_ref, atol=1e-7)
+    assert torch.allclose(cons_off, cons_off_ref, atol=1e-7)
+    assert d_off["v22_beta_mean"] == pytest.approx(d_off_ref["v22_beta_mean"], abs=1e-7)
+
+    _, _, d_r1_t4 = compute_reconciled_forward_and_consistency(
+        v1_logits, teacher_probs, observed, corr, cfg_r1_t4, sample_stable_mask=stable_mask
+    )
+    _, _, d_r1_t25 = compute_reconciled_forward_and_consistency(
+        v1_logits, teacher_probs, observed, corr, cfg_r1_t25, sample_stable_mask=stable_mask
+    )
+    assert d_r1_t25["v22_beta_mean"] == pytest.approx(d_r1_t4["v22_beta_mean"], abs=1e-7)
+
+    with pytest.raises(ValueError):
+        compute_reconciled_forward_and_consistency(
+            v1_logits,
+            teacher_probs,
+            observed,
+            corr,
+            cfg_r2_t25,
+            sample_stable_mask=stable_mask,
+            class_anchor_support=None,
+        )
+
+    for bad_tau in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            PostMilestoneAntiMemConfig(mode="reconciled_cons", gate_reliability_mode="r2", support_tau=bad_tau)
+
+    _, _, d_r2_t4 = compute_reconciled_forward_and_consistency(
+        v1_logits,
+        teacher_probs,
+        observed,
+        corr,
+        cfg_r2_t4,
+        sample_stable_mask=stable_mask,
+        class_anchor_support=support.float(),
+    )
+    _, _, d_r2_t25 = compute_reconciled_forward_and_consistency(
+        v1_logits,
+        teacher_probs,
+        observed,
+        corr,
+        cfg_r2_t25,
+        sample_stable_mask=stable_mask,
+        class_anchor_support=support.float(),
+    )
+    assert d_r2_t25["v22_rel_support_mean"] == pytest.approx(float(expected.mean().item()), abs=1e-6)
+    expected_t4 = (support / 4.0).clamp(0.25, 1.0)
+    assert d_r2_t4["v22_rel_support_mean"] == pytest.approx(float(expected_t4.mean().item()), abs=1e-6)
+    assert d_r2_t25["v22_beta_mean"] > d_r2_t4["v22_beta_mean"]
+
+    args = train_mod.parse_args(
+        [
+            "--regime",
+            "cifar100n_real",
+            "--seed",
+            "44",
+            "--output",
+            str(tmp_path / "tau25"),
+            "--v22-stabilized",
+            "--v22-gate-reliability-mode",
+            "r2",
+            "--v22-support-tau",
+            "2.5",
+            "--v22-support-floor",
+            "0.25",
+        ]
+    )
+    built = build_v22_config(args)
+    d_ser = built.to_dict()
+    assert built.support_tau == pytest.approx(2.5)
+    assert d_ser["support_tau"] == pytest.approx(2.5)
+    assert d_ser["support_floor"] == pytest.approx(0.25)
+    assert train_mod.resolve_method_mode(args) == "v23_r2_gate_reliability_support"
+
+
