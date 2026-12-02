@@ -1,0 +1,12 @@
+=== CODEX V2.3 PHASE 2 SEED 44 AUDIT SUMMARY ===
+Branch: research/ntc-bcl-v23-gate-reliability-phase2-20261202
+Training Commit SHA: f4bc0ce7c21cdda0225d956f0a6d018e7c3b20f3
+Frozen v2.2 Base SHA: 3b4c00ca227a4d014adb68cdc7b93048bba4f0b6
+Ep40/100/160 SHA Match G0: G1=True, G2=True
+Causal Cache Check (all_lookups_strictly_causal / uses_oracle): G1=(True, False), G2=(True, False)
+G0 EMA TEST: {'Overall': 41.75, 'Many': 54.97142857142857, 'Medium': 43.82857142857143, 'Few': 23.9}
+G1 EMA TEST: {'Overall': 41.83, 'Many': 54.857142857142854, 'Medium': 44.08571428571429, 'Few': 24.0}
+G2 EMA TEST: {'Overall': 41.87, 'Many': 54.68571428571428, 'Medium': 43.457142857142856, 'Few': 25.066666666666666}
+G0 Ep200 EMA Mech: {'clean_overall': 81.55507559395248, 'clean_many': 83.20597429663077, 'clean_med': 76.1485826001955, 'clean_few': 57.3170731707317, 'clean_few_le5': 42.857142857142854, 'clean_few_gt5': 66.33663366336634, 'mem_overall': 29.087647360328038, 'mem_obs_few': 32.61682242990654, 'mem_clean_few': 30.49645390070922, 'noisy_rec_macro': 27.708574671290954, 'noisy_rec_macro_many': 36.92590218782754, 'noisy_rec_macro_med': 28.07307287818169, 'noisy_rec_macro_few': 15.731292517006802, 'noisy_rec_micro': 30.29215786776012}
+G1 Ep200 EMA Mech: {'clean_overall': 82.05903527717783, 'clean_many': 83.64015283084404, 'clean_med': 76.93059628543499, 'clean_few': 58.536585365853654, 'clean_few_le5': 44.44444444444444, 'clean_few_gt5': 67.32673267326733, 'mem_overall': 30.240902101486416, 'mem_obs_few': 33.64485981308411, 'mem_clean_few': 33.33333333333333, 'noisy_rec_macro': 28.19806099539935, 'noisy_rec_macro_many': 36.7013058259627, 'noisy_rec_macro_med': 27.695441831903782, 'noisy_rec_macro_few': 18.197278911564627, 'noisy_rec_micro': 29.779600205023065}
+G2 Ep200 EMA Mech: {'clean_overall': 81.98704103671707, 'clean_many': 83.57068426536992, 'clean_med': 76.53958944281524, 'clean_few': 60.36585365853659, 'clean_few_le5': 44.44444444444444, 'clean_few_gt5': 70.29702970297029, 'mem_overall': 30.522808815991798, 'mem_obs_few': 34.76635514018692, 'mem_clean_few': 32.62411347517731, 'noisy_rec_macro': 27.24353557225979, 'noisy_rec_macro_many': 36.349045911606815, 'noisy_rec_macro_med': 27.755982942421277, 'noisy_rec_macro_few': 15.221088435374151, 'noisy_rec_micro': 29.677088672475655}

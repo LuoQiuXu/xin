@@ -1,0 +1,123 @@
+{
+  "status": "PREPARED_ONLY_NOT_LAUNCHED",
+  "note": "Component ablations A0-A4 strictly keep R1/R2 OFF; run only after Seed 44 G0/G1/G2 gate repair selection.",
+  "ablation_matrix": [
+    {
+      "group": "A0",
+      "label": "v2.1_estimator_only",
+      "slow_ema": false,
+      "reconciled_fc": false,
+      "kl_consistency": false,
+      "output": "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A0_v21_seed44",
+      "cli_args": [
+        "--regime",
+        "cifar100n_real",
+        "--seed",
+        "44",
+        "--output",
+        "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A0_v21_seed44",
+        "--estimator-only"
+      ]
+    },
+    {
+      "group": "A1",
+      "label": "slow_ema_only",
+      "slow_ema": true,
+      "reconciled_fc": false,
+      "kl_consistency": false,
+      "output": "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A1_slow_ema_only_seed44",
+      "cli_args": [
+        "--regime",
+        "cifar100n_real",
+        "--seed",
+        "44",
+        "--output",
+        "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A1_slow_ema_only_seed44",
+        "--v22-stabilized",
+        "--post-freeze-ema-decay",
+        "0.996",
+        "--v22-beta-max",
+        "0.0",
+        "--v22-consistency-weight",
+        "0.0",
+        "--v22-gate-reliability-mode",
+        "off"
+      ]
+    },
+    {
+      "group": "A2",
+      "label": "reconciled_fc_only",
+      "slow_ema": false,
+      "reconciled_fc": true,
+      "kl_consistency": false,
+      "output": "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A2_reconciled_fc_only_seed44",
+      "cli_args": [
+        "--regime",
+        "cifar100n_real",
+        "--seed",
+        "44",
+        "--output",
+        "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A2_reconciled_fc_only_seed44",
+        "--v22-stabilized",
+        "--post-freeze-ema-decay",
+        "0.99",
+        "--v22-beta-max",
+        "0.60",
+        "--v22-consistency-weight",
+        "0.0",
+        "--v22-gate-reliability-mode",
+        "off"
+      ]
+    },
+    {
+      "group": "A3",
+      "label": "slow_ema_plus_reconciled_fc",
+      "slow_ema": true,
+      "reconciled_fc": true,
+      "kl_consistency": false,
+      "output": "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A3_slow_ema_reconciled_fc_seed44",
+      "cli_args": [
+        "--regime",
+        "cifar100n_real",
+        "--seed",
+        "44",
+        "--output",
+        "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A3_slow_ema_reconciled_fc_seed44",
+        "--v22-stabilized",
+        "--post-freeze-ema-decay",
+        "0.996",
+        "--v22-beta-max",
+        "0.60",
+        "--v22-consistency-weight",
+        "0.0",
+        "--v22-gate-reliability-mode",
+        "off"
+      ]
+    },
+    {
+      "group": "A4",
+      "label": "full_v22_frozen_ref",
+      "slow_ema": true,
+      "reconciled_fc": true,
+      "kl_consistency": true,
+      "output": "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A4_full_v22_seed44",
+      "cli_args": [
+        "--regime",
+        "cifar100n_real",
+        "--seed",
+        "44",
+        "--output",
+        "D:\\xiangmuxunlian\\xin\\.worktrees\\v23_phase2\\BCL_LTN\\outputs\\V22_COMPONENT_ABLATION_PREP\\A4_full_v22_seed44",
+        "--v22-stabilized",
+        "--post-freeze-ema-decay",
+        "0.996",
+        "--v22-beta-max",
+        "0.60",
+        "--v22-consistency-weight",
+        "0.15",
+        "--v22-gate-reliability-mode",
+        "off"
+      ]
+    }
+  ]
+}
