@@ -1,0 +1,96 @@
+{
+  "epoch": 200,
+  "samples": 10847,
+  "model_state_unchanged": true,
+  "model_state_sha256": "0b5d355e167afbc43779290749e332825d263fd40c1041e94bc823987bae404f",
+  "ema_state_sha256": "6a98d27f8b9b6820a5cb6db6c9886238ea3de330a458da1970049c2da3c8f0b6",
+  "prediction_sha256": "f8d3e1e4de85ea65ecb37dacc4a79ce1ff5477ca29caf250fc6e63fc19849b9e",
+  "clean_subset_accuracy": {
+    "Overall": {
+      "correct": 5707,
+      "total": 6945,
+      "accuracy_percent": 82.17422606191505
+    },
+    "Many": {
+      "correct": 4820,
+      "total": 5758,
+      "accuracy_percent": 83.70962139631817
+    },
+    "Medium": {
+      "correct": 789,
+      "total": 1023,
+      "accuracy_percent": 77.12609970674487
+    },
+    "Few": {
+      "correct": 98,
+      "total": 164,
+      "accuracy_percent": 59.75609756097561
+    }
+  },
+  "noisy_subset_wrong_label_memorization_rate": {
+    "Overall": {
+      "predicted_as_corrupted_observed_label": 1188,
+      "total_noisy_examples": 3902,
+      "memorization_rate_percent": 30.44592516658124
+    },
+    "Many": {
+      "predicted_as_corrupted_observed_label": 921,
+      "total_noisy_examples": 3066,
+      "memorization_rate_percent": 30.03913894324853
+    },
+    "Medium": {
+      "predicted_as_corrupted_observed_label": 223,
+      "total_noisy_examples": 695,
+      "memorization_rate_percent": 32.0863309352518
+    },
+    "Few": {
+      "predicted_as_corrupted_observed_label": 44,
+      "total_noisy_examples": 141,
+      "memorization_rate_percent": 31.20567375886525
+    }
+  },
+  "ema_clean_subset_accuracy": {
+    "Overall": {
+      "correct": 5693,
+      "total": 6945,
+      "accuracy_percent": 81.97264218862492
+    },
+    "Many": {
+      "correct": 4814,
+      "total": 5758,
+      "accuracy_percent": 83.60541854810698
+    },
+    "Medium": {
+      "correct": 782,
+      "total": 1023,
+      "accuracy_percent": 76.44183773216031
+    },
+    "Few": {
+      "correct": 97,
+      "total": 164,
+      "accuracy_percent": 59.146341463414636
+    }
+  },
+  "ema_noisy_subset_wrong_label_memorization_rate": {
+    "Overall": {
+      "predicted_as_corrupted_observed_label": 1178,
+      "total_noisy_examples": 3902,
+      "memorization_rate_percent": 30.18964633521271
+    },
+    "Many": {
+      "predicted_as_corrupted_observed_label": 911,
+      "total_noisy_examples": 3066,
+      "memorization_rate_percent": 29.712981082844095
+    },
+    "Medium": {
+      "predicted_as_corrupted_observed_label": 221,
+      "total_noisy_examples": 695,
+      "memorization_rate_percent": 31.798561151079138
+    },
+    "Few": {
+      "predicted_as_corrupted_observed_label": 46,
+      "total_noisy_examples": 141,
+      "memorization_rate_percent": 32.6241134751773
+    }
+  }
+}

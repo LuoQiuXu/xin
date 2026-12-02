@@ -1,0 +1,36 @@
+{
+  "passed": true,
+  "regime": "cifar100n_real",
+  "seed": 44,
+  "method_mode": "v23_r2_gate_reliability_support",
+  "git_branch": "research/ntc-bcl-v23-r2-narrow-support-tau25-20261202",
+  "git_head": "908cd464c97ee5fc796fbc11932bc8d839017a71",
+  "v2_source_dirty": false,
+  "init_model_state_sha256": "5571242b5af0162a235f65e0a28bb7a415173a72ea3963cc2cd2df1c5a95164f",
+  "init_file_sha256": "9d39b8937d58c92b046650f4d1fc5d6f6ebe48022fd4f3c0a261fe320b7da1dd",
+  "indices_sha256": "be73a9441289dbadec4190c8c30a1bfc551434f17b33f6dc0ceea7fb77340ac7",
+  "observed_labels_sha256": "a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c",
+  "official_test_opens": 0,
+  "truth_opens": 0,
+  "all_lookups_strictly_causal": true,
+  "uses_oracle_truth": false,
+  "support_tau": 2.5,
+  "support_floor": 0.25,
+  "gate_reliability_mode": "r2",
+  "semantic_active_calls": {
+    "backbone": 1,
+    "sample_mlp": 1,
+    "prototype_mlp": 1,
+    "optimizer": 1
+  },
+  "v22_active_calls": {
+    "backbone": 1,
+    "sample_mlp": 1,
+    "prototype_mlp": 1,
+    "optimizer": 1
+  },
+  "v22_active_ema_alpha": 0.996,
+  "v22_active_beta_mean": 0.14707031846046448,
+  "v22_active_raw_beta_mean": 0.5882812738418579,
+  "v22_active_rel_support_mean": 0.2646484375
+}

@@ -1,0 +1,19 @@
+=== CODEX V2.3 R2 TAU=2.5 SEED 44 AUDIT SUMMARY ===
+Branch: research/ntc-bcl-v23-r2-narrow-support-tau25-20261202
+Training Git Head: 908cd464c97ee5fc796fbc11932bc8d839017a71
+v2_source_dirty: False
+Valid Experiment: True
+Ep40/100/160 SHA Match G0: True
+Sample Order Match G0 (Ep1-160 / Ep161-200): True / True
+Causal Cache Check (strict / no_oracle): True / True
+Zero-Acc Classes EMA (G0/G1/tau4/tau25): [55, 89] / [] / [] / []
+Zero-Acc Classes STU (G0/G1/tau4/tau25): [89] / [89] / [] / []
+G0_v22 EMA TEST: {'Overall': 41.75, 'Many': 54.97142857142857, 'Medium': 43.82857142857143, 'Few': 23.9}
+G1_R1 EMA TEST: {'Overall': 41.83, 'Many': 54.857142857142854, 'Medium': 44.08571428571429, 'Few': 24.0}
+G2_tau4 EMA TEST: {'Overall': 41.87, 'Many': 54.68571428571428, 'Medium': 43.457142857142856, 'Few': 25.066666666666666}
+G2_tau25 EMA TEST: {'Overall': 41.75, 'Many': 54.714285714285715, 'Medium': 43.628571428571426, 'Few': 24.433333333333334}
+G2_tau25 STU TEST: {'Overall': 41.82, 'Many': 54.857142857142854, 'Medium': 43.8, 'Few': 24.3}
+G2_tau25 Ep200 EMA Mech: {'clean_overall': 81.97264218862492, 'clean_many': 83.60541854810698, 'clean_med': 76.44183773216031, 'clean_few': 59.14634146341463, 'clean_few_le5': 42.857142857142854, 'clean_few_gt5': 69.3069306930693, 'mem_overall': 30.18964633521271, 'mem_obs_few': 34.29906542056075, 'mem_clean_few': 32.62411347517731, 'noisy_rec_macro': 27.450167945316554, 'noisy_rec_macro_many': 36.85638141281704, 'noisy_rec_macro_med': 27.827218085769985, 'noisy_rec_macro_few': 15.221088435374151, 'noisy_rec_micro': 29.958995386981037}
+G2_tau25 Ep200 STU Mech: {'clean_overall': 82.17422606191505, 'clean_many': 83.70962139631817, 'clean_med': 77.12609970674487, 'clean_few': 59.756097560975604, 'clean_few_le5': 42.857142857142854, 'clean_few_gt5': 70.29702970297029, 'mem_overall': 30.44592516658124, 'mem_obs_few': 34.39252336448598, 'mem_clean_few': 31.20567375886525, 'noisy_rec_macro': 28.566653627198807, 'noisy_rec_macro_many': 36.91746960599634, 'noisy_rec_macro_med': 28.103174155602485, 'noisy_rec_macro_few': 18.707482993197278, 'noisy_rec_micro': 29.93336750384418}
+Post160 Telemetry (G2_tau25): {'raw_beta_mean': 0.17793438768127132, 'eff_beta_mean': 0.13633903787058627, 'r_conf_mean': 0.922292637346532, 'r_stable_mean': 0.921496151359392, 'r_support_mean': 0.9857884649847073, 'stable_fraction': 0.8953282016559143, 'loss_cons_mean': 0.226576672276997, 'agree_fraction_mean': 0.6082557391052127}
+Verdict: FAIL
