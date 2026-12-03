@@ -645,3 +645,62 @@ def test_v23_r3_support_scope_cli_validation_and_method_labels(tmp_path: Path):
             gate_reliability_mode="r1",
             support_scope="kl_only",
         )
+
+
+def test_v23_r3_sgd_step_exposes_path_specific_gate_telemetry():
+    torch.manual_seed(9)
+    model = BCLCIFARModel()
+    ema = EMATeacher(model, decay=0.99, warmup_ramp=True)
+    pi = torch.full((100,), 1.0 / 100.0, dtype=torch.float64)
+    eye = torch.eye(100, dtype=torch.float64)
+    transition = 0.7 * eye + 0.3 / 99.0 * (1.0 - eye)
+    correction = EstimatedTransitionForwardCorrection(pi, transition)
+    contrastive = NoiseAwareSoftBalancedContrastiveLossV2(
+        num_classes=100, temperature=0.1
+    )
+    optimizer = torch.optim.SGD(
+        model.parameters(), lr=0.015, momentum=0.9, weight_decay=5e-4
+    )
+    views = (
+        torch.randn(8, 3, 32, 32),
+        torch.randn(8, 3, 32, 32),
+        torch.randn(8, 3, 32, 32),
+    )
+    observed = torch.arange(8, dtype=torch.long)
+    teacher_logits = torch.zeros(8, 100, dtype=torch.float32)
+    teacher_logits[:, 0] = 4.0
+    teacher_probs = F.softmax(teacher_logits, dim=1)
+    stable = torch.ones(8, dtype=torch.bool)
+    support = torch.full((100,), 0.5, dtype=torch.float32)
+    cfg = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons",
+        gate_reliability_mode="r2",
+        support_tau=4.0,
+        support_floor=0.25,
+        support_scope="fc_only",
+    )
+
+    step = train_mod.sgd_step_v2(
+        model,
+        ema,
+        views,
+        observed,
+        correction,
+        contrastive,
+        optimizer,
+        torch.device("cpu"),
+        semantic_ramp=1.0,
+        q_temperature=1.0,
+        prototype_input_mode="direction",
+        v22_cfg=cfg,
+        v22_active=True,
+        v22_teacher_bal_probs=teacher_probs,
+        v22_sample_stable=stable,
+        v22_class_anchor_support=support,
+        smoke=True,
+    )
+    assert step["v22_fc_rel_support_mean"] == pytest.approx(0.25)
+    assert step["v22_cons_rel_support_mean"] == pytest.approx(1.0)
+    assert "v22_fc_gate_mean" in step
+    assert "v22_cons_gate_mean" in step
+    assert step["expected_grad_none"] == []
