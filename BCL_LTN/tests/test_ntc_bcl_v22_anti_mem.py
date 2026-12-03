@@ -398,3 +398,250 @@ def test_v23_cli_and_ablation_a0_a4_presets_isolated(tmp_path: Path):
         parsed = train_mod.parse_args(s["cli_args"])
         assert getattr(parsed, "v22_gate_reliability_mode", "off") == "off"
 
+
+
+def _legacy_r2_shared_gate_reference(
+    v1_logits: torch.Tensor,
+    teacher_bal_probs: torch.Tensor,
+    observed: torch.Tensor,
+    correction: EstimatedTransitionForwardCorrection,
+    cfg: PostMilestoneAntiMemConfig,
+    *,
+    sample_stable_mask: torch.Tensor,
+    class_anchor_support: torch.Tensor,
+    eps: float = 1e-12,
+):
+    """Frozen pre-R3 shared-gate equations, retained as a numerical regression oracle."""
+    batch_size, num_classes = v1_logits.shape
+    teacher_bal = teacher_bal_probs.detach().to(device=v1_logits.device, dtype=v1_logits.dtype)
+    teacher_bal = teacher_bal / teacher_bal.sum(dim=1, keepdim=True).clamp_min(eps)
+    targets = observed.to(device=v1_logits.device, dtype=torch.long)
+
+    with torch.no_grad():
+        row_idx = torch.arange(batch_size, device=v1_logits.device)
+        teacher_bal_obs = teacher_bal[row_idx, targets]
+        teacher_bal_max = teacher_bal.max(dim=1).values.clamp_min(eps)
+        s_ratio = (teacher_bal_obs / teacher_bal_max).clamp(0.0, 1.0)
+        contradiction_gate = (1.0 - s_ratio).clamp_min(0.0).pow(float(cfg.agreement_power))
+        raw_beta = float(cfg.beta_max) * contradiction_gate
+        stable = sample_stable_mask.to(device=v1_logits.device, dtype=torch.bool)
+        r_conf = (teacher_bal_max / float(cfg.conf_threshold)).clamp(0.0, 1.0)
+        r_stable = torch.where(
+            stable,
+            torch.ones_like(r_conf),
+            torch.full_like(r_conf, float(cfg.unstable_multiplier)),
+        )
+        stable_frac = float(stable.float().mean().item())
+        anc = class_anchor_support.to(device=v1_logits.device, dtype=v1_logits.dtype)
+        r_support = (anc[targets] / float(cfg.support_tau)).clamp(
+            float(cfg.support_floor), 1.0
+        )
+        effective_gate = contradiction_gate * r_conf * r_stable * r_support
+        beta = float(cfg.beta_max) * effective_gate
+
+        teacher_clean_joint = teacher_bal * correction.prior.to(teacher_bal).unsqueeze(0)
+        teacher_clean = teacher_clean_joint / teacher_clean_joint.sum(dim=1, keepdim=True).clamp_min(eps)
+        teacher_obs_probs = teacher_clean @ correction.transition.to(teacher_bal)
+        teacher_obs_probs = teacher_obs_probs / teacher_obs_probs.sum(dim=1, keepdim=True).clamp_min(eps)
+        obs_one_hot = F.one_hot(targets, num_classes=num_classes).to(dtype=v1_logits.dtype)
+        reconciled_targets = (1.0 - beta.unsqueeze(1)) * obs_one_hot + beta.unsqueeze(1) * teacher_obs_probs
+        agree_fraction = float((teacher_bal.argmax(dim=1) == targets).float().mean().item())
+
+    stu_obs_log_probs = correction.observed_log_probabilities(v1_logits)
+    lc_loss = -(reconciled_targets * stu_obs_log_probs).sum(dim=1).mean()
+    tau = float(cfg.consistency_temperature)
+    with torch.no_grad():
+        if math.isclose(tau, 1.0, rel_tol=0.0, abs_tol=1e-12):
+            teacher_bal_tau = teacher_bal
+        else:
+            tempered = teacher_bal.clamp_min(eps).pow(1.0 / tau)
+            teacher_bal_tau = tempered / tempered.sum(dim=1, keepdim=True).clamp_min(eps)
+    stu_bal_log_tau = F.log_softmax(v1_logits / tau, dim=1)
+    # F.kl_div(input=student_log_prob, target=teacher_prob) is KL(teacher || student).
+    per_sample_kl = F.kl_div(stu_bal_log_tau, teacher_bal_tau, reduction="none").sum(dim=1)
+    cons_loss = (effective_gate * per_sample_kl).mean() * (tau * tau)
+    diag = {
+        "loss_cons": float(cons_loss.detach().item()),
+        "v22_s_ratio_mean": float(s_ratio.mean().item()),
+        "v22_raw_beta_mean": float(raw_beta.mean().item()),
+        "v22_beta_mean": float(beta.mean().item()),
+        "v22_agree_fraction": agree_fraction,
+        "v22_rel_conf_mean": float(r_conf.mean().item()),
+        "v22_rel_stable_mean": float(r_stable.mean().item()),
+        "v22_rel_support_mean": float(r_support.mean().item()),
+        "v22_stable_fraction": stable_frac,
+    }
+    return lc_loss, cons_loss, diag
+
+
+def test_v23_r3_both_scope_is_exact_legacy_shared_gate_regression():
+    corr = _sample_correction()
+    cfg = PostMilestoneAntiMemConfig(
+        mode="reconciled_cons",
+        beta_max=0.60,
+        agreement_power=2.0,
+        consistency_weight=0.15,
+        consistency_temperature=1.0,
+        gate_reliability_mode="r2",
+        conf_threshold=0.50,
+        unstable_multiplier=0.25,
+        support_tau=4.0,
+        support_floor=0.25,
+        support_scope="both",
+    )
+    teacher_probs = torch.tensor(
+        [[0.60, 0.30, 0.10], [0.10, 0.70, 0.20], [0.20, 0.30, 0.50]],
+        dtype=torch.float32,
+    )
+    observed = torch.tensor([2, 0, 1], dtype=torch.long)
+    stable = torch.tensor([True, False, True], dtype=torch.bool)
+    support = torch.tensor([8.0, 4.0, 0.8], dtype=torch.float32)
+    logits_new = torch.tensor(
+        [[0.2, -0.3, 0.8], [-0.5, 0.7, 0.1], [0.4, 0.2, -0.1]],
+        dtype=torch.float32,
+        requires_grad=True,
+    )
+    logits_ref = logits_new.detach().clone().requires_grad_(True)
+
+    lc_new, cons_new, diag_new = compute_reconciled_forward_and_consistency(
+        logits_new,
+        teacher_probs,
+        observed,
+        corr,
+        cfg,
+        sample_stable_mask=stable,
+        class_anchor_support=support,
+    )
+    lc_ref, cons_ref, diag_ref = _legacy_r2_shared_gate_reference(
+        logits_ref,
+        teacher_probs,
+        observed,
+        corr,
+        cfg,
+        sample_stable_mask=stable,
+        class_anchor_support=support,
+    )
+
+    assert torch.equal(lc_new, lc_ref)
+    assert torch.equal(cons_new, cons_ref)
+    assert diag_new == diag_ref
+    grad_new = torch.autograd.grad(
+        lc_new + cfg.consistency_weight * cons_new, logits_new
+    )[0]
+    grad_ref = torch.autograd.grad(
+        lc_ref + cfg.consistency_weight * cons_ref, logits_ref
+    )[0]
+    assert torch.equal(grad_new, grad_ref)
+    assert "v22_fc_gate_mean" not in diag_new
+    assert "v22_cons_gate_mean" not in diag_new
+    assert "support_scope" not in cfg.to_dict()
+
+
+def test_v23_r3_fc_only_and_kl_only_route_support_to_independent_paths():
+    corr = _sample_correction()
+    common = dict(
+        mode="reconciled_cons",
+        beta_max=0.60,
+        agreement_power=2.0,
+        consistency_weight=0.15,
+        consistency_temperature=1.0,
+        conf_threshold=0.50,
+        unstable_multiplier=0.25,
+        support_tau=4.0,
+        support_floor=0.25,
+    )
+    cfg_r1 = PostMilestoneAntiMemConfig(**common, gate_reliability_mode="r1")
+    cfg_both = PostMilestoneAntiMemConfig(
+        **common, gate_reliability_mode="r2", support_scope="both"
+    )
+    cfg_fc = PostMilestoneAntiMemConfig(
+        **common, gate_reliability_mode="r2", support_scope="fc_only"
+    )
+    cfg_kl = PostMilestoneAntiMemConfig(
+        **common, gate_reliability_mode="r2", support_scope="kl_only"
+    )
+    teacher_probs = torch.tensor(
+        [[0.60, 0.30, 0.10], [0.10, 0.70, 0.20]],
+        dtype=torch.float32,
+    )
+    observed = torch.tensor([2, 0], dtype=torch.long)
+    stable = torch.tensor([True, False], dtype=torch.bool)
+    support = torch.tensor([8.0, 4.0, 0.8], dtype=torch.float32)
+    logits = torch.tensor([[0.2, -0.3, 0.8], [-0.5, 0.7, 0.1]], dtype=torch.float32)
+
+    lc_r1, cons_r1, _ = compute_reconciled_forward_and_consistency(
+        logits, teacher_probs, observed, corr, cfg_r1, sample_stable_mask=stable
+    )
+    lc_both, cons_both, _ = compute_reconciled_forward_and_consistency(
+        logits, teacher_probs, observed, corr, cfg_both,
+        sample_stable_mask=stable, class_anchor_support=support
+    )
+    lc_fc, cons_fc, diag_fc = compute_reconciled_forward_and_consistency(
+        logits, teacher_probs, observed, corr, cfg_fc,
+        sample_stable_mask=stable, class_anchor_support=support
+    )
+    lc_kl, cons_kl, diag_kl = compute_reconciled_forward_and_consistency(
+        logits, teacher_probs, observed, corr, cfg_kl,
+        sample_stable_mask=stable, class_anchor_support=support
+    )
+
+    # FC-only is exactly the R2 FC path plus the R1 KL path.
+    assert torch.equal(lc_fc, lc_both)
+    assert torch.equal(cons_fc, cons_r1)
+    # KL-only is exactly the R1 FC path plus the R2 KL path.
+    assert torch.equal(lc_kl, lc_r1)
+    assert torch.equal(cons_kl, cons_both)
+
+    assert diag_fc["v22_fc_rel_support_mean"] == pytest.approx(0.625)
+    assert diag_fc["v22_cons_rel_support_mean"] == pytest.approx(1.0)
+    assert diag_kl["v22_fc_rel_support_mean"] == pytest.approx(1.0)
+    assert diag_kl["v22_cons_rel_support_mean"] == pytest.approx(0.625)
+    assert diag_fc["v22_fc_gate_mean"] < diag_fc["v22_cons_gate_mean"]
+    assert diag_kl["v22_cons_gate_mean"] < diag_kl["v22_fc_gate_mean"]
+    assert diag_fc["v22_beta_mean"] < diag_kl["v22_beta_mean"]
+
+
+def test_v23_r3_support_scope_cli_validation_and_method_labels(tmp_path: Path):
+    args_both = train_mod.parse_args(
+        [
+            "--regime", "cifar100n_real", "--output", str(tmp_path / "both"),
+            "--v22-stabilized", "--v22-gate-reliability-mode", "r2",
+        ]
+    )
+    cfg_both = build_v22_config(args_both)
+    assert cfg_both.support_scope == "both"
+    assert "support_scope" not in cfg_both.to_dict()
+    assert train_mod.resolve_method_mode(args_both) == "v23_r2_gate_reliability_support"
+
+    args_fc = train_mod.parse_args(
+        [
+            "--regime", "cifar100n_real", "--output", str(tmp_path / "fc"),
+            "--v22-stabilized", "--v22-gate-reliability-mode", "r2",
+            "--v22-support-scope", "fc_only",
+        ]
+    )
+    args_kl = train_mod.parse_args(
+        [
+            "--regime", "cifar100n_real", "--output", str(tmp_path / "kl"),
+            "--v22-stabilized", "--v22-gate-reliability-mode", "r2",
+            "--v22-support-scope", "kl_only",
+        ]
+    )
+    assert build_v22_config(args_fc).to_dict()["support_scope"] == "fc_only"
+    assert build_v22_config(args_kl).to_dict()["support_scope"] == "kl_only"
+    assert train_mod.resolve_method_mode(args_fc) == "v23_r3_fc_only_support_gate"
+    assert train_mod.resolve_method_mode(args_kl) == "v23_r3_kl_only_support_gate"
+
+    with pytest.raises(ValueError, match="requires --v22-gate-reliability-mode r2"):
+        train_mod.parse_args(
+            [
+                "--regime", "cifar100n_real", "--output", str(tmp_path / "invalid"),
+                "--v22-support-scope", "fc_only",
+            ]
+        )
+    with pytest.raises(ValueError, match="requires gate_reliability_mode='r2'"):
+        PostMilestoneAntiMemConfig(
+            mode="reconciled_cons",
+            gate_reliability_mode="r1",
+            support_scope="kl_only",
+        )
