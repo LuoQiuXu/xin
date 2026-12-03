@@ -2187,6 +2187,11 @@ def resolve_method_mode(args: argparse.Namespace) -> str:
         if gate_rel == "r1":
             return "v23_r1_gate_reliability"
         if gate_rel == "r2":
+            support_scope = str(getattr(args, "v22_support_scope", "both"))
+            if support_scope == "fc_only":
+                return "v23_r3_fc_only_support_gate"
+            if support_scope == "kl_only":
+                return "v23_r3_kl_only_support_gate"
             return "v23_r2_gate_reliability_support"
         return "v22_stabilized"
     if bool(getattr(args, "estimator_only", False)) or (
@@ -3145,12 +3150,20 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--v22-support-tau", type=float, default=4.0)
     parser.add_argument("--v22-support-floor", type=float, default=0.25)
     parser.add_argument(
+        "--v22-support-scope",
+        choices=("both", "fc_only", "kl_only"),
+        default="both",
+        help="Route R2 class-support scaling to both paths, FC-only, or KL-only.",
+    )
+    parser.add_argument(
         "--resume-checkpoint",
         type=Path,
         default=None,
         help="Optional checkpoint path to resume branch experiments (--skip-test required).",
     )
     args = parser.parse_args(argv)
+    if args.v22_support_scope != "both" and args.v22_gate_reliability_mode != "r2":
+        raise ValueError("--v22-support-scope fc_only/kl_only requires --v22-gate-reliability-mode r2")
     if args.resume_checkpoint is not None and not args.skip_test:
         raise ValueError("--resume-checkpoint requires --skip-test (official TEST requires full 200-epoch pass)")
     if args.v22_stabilized:
