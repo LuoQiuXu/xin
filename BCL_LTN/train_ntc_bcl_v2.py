@@ -3244,6 +3244,15 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.v22_support_scope != "both" and args.v22_gate_reliability_mode != "r2":
         raise ValueError("--v22-support-scope fc_only/kl_only requires --v22-gate-reliability-mode r2")
+    if (
+        args.v22_support_scope != "both"
+        and not args.v22_stabilized
+        and args.post_milestone_mode != "reconciled_cons"
+    ):
+        raise ValueError(
+            "--v22-support-scope fc_only/kl_only requires an active post-milestone mode "
+            "(--v22-stabilized or --post-milestone-mode reconciled_cons)"
+        )
     if args.resume_checkpoint is not None and not args.skip_test:
         raise ValueError("--resume-checkpoint requires --skip-test (official TEST requires full 200-epoch pass)")
     if args.v22_stabilized:
