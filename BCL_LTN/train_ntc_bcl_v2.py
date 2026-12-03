@@ -1839,13 +1839,17 @@ def write_v2_report(
             )
         )
     )
+    support_scope = str(getattr(args, "v22_support_scope", "both"))
+    support_scope_note = (
+        f", support_scope=`{support_scope}`" if support_scope != "both" else ""
+    )
     v22_line = (
         f"- Module v2.2 (`{v22_mode}`, gate_reliability=`{getattr(args, 'v22_gate_reliability_mode', 'off')}`): starting Ep `{getattr(args, 'post_milestone_start_epoch', 161)}` "
         f"(post_freeze_ema_decay=`{getattr(args, 'post_freeze_ema_decay', 0.996)}`, "
         f"beta_max=`{getattr(args, 'v22_beta_max', 0.60)}`, "
         f"agreement_power=`{getattr(args, 'v22_agreement_power', 2.0)}`, "
         f"consistency_weight=`{getattr(args, 'v22_consistency_weight', 0.15)}`, "
-        f"consistency_temperature=`{getattr(args, 'v22_consistency_temperature', 1.0)}`)."
+        f"consistency_temperature=`{getattr(args, 'v22_consistency_temperature', 1.0)}`){support_scope_note}."
         if is_v22
         else None
     )
@@ -1854,6 +1858,13 @@ def write_v2_report(
         f"- Module G5 (`{g5_mode}`): EM-posterior semantic reliability gating starting Ep `{getattr(args, 'g5_start_epoch', 161)}` "
         f"(w_min=`{getattr(args, 'g5_w_min', 0.25)}`, refresh every EM step; instance-pair positive=1.0, support/denom invariant)."
         if is_g5
+        else None
+    )
+    history_start_epoch = int(history_rows[0]["epoch"]) if history_rows else 1
+    history_window_line = (
+        f"- Logged continuation window: Epoch {history_start_epoch}–{int(history_rows[-1]['epoch'])} "
+        f"(resumed from frozen Epoch {history_start_epoch - 1} checkpoint)."
+        if history_start_epoch > 1 and history_rows
         else None
     )
     if is_g5 and g5_mode == "fc_cc":
@@ -1895,6 +1906,7 @@ def write_v2_report(
             "",
             f"- Seed: `{getattr(args, 'seed', SEED)}`",
             f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
+            *((history_window_line,) if history_window_line is not None else ()),
             "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
             f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
             f"- EM mode=legacy_v2 (`bc222c34`): PiW OFF | prior calibration OFF (`not_applied_legacy_v2`) | alpha={args.transition_blend}",
@@ -1907,6 +1919,7 @@ def write_v2_report(
             "",
             f"- Seed: `{getattr(args, 'seed', SEED)}`",
             f"- Epochs completed: `{args.epochs}` (warmup `{args.warmup_epochs}`, semantic ramp `{args.semantic_ramp_epochs}`, EM interval `{args.estimate_interval}`)",
+            *((history_window_line,) if history_window_line is not None else ()),
             "- Unknown transition & clean prior: no true noise rate or symmetry used during training",
             f"- Prototype input mode: `{args.prototype_input_mode}` | support floor ratio: `{args.support_floor_ratio}` | EMA decay: `{args.ema_decay}`",
             f"- Module B: PiW(raw soft support) + constrained KL + Hellinger prior calibration (lambda_h={args.prior_calibration_lambda}, pi_min={args.prior_min_count}/N, cal_T_source={cal_t_source}) + {blend_desc}",
@@ -2915,6 +2928,23 @@ def train_v2(args: argparse.Namespace) -> None:
     )
 
 
+def _validate_history_epoch_window(
+    history_rows: List[Dict[str, object]], target_epochs: int
+) -> int:
+    """Validate a complete run or a contiguous resumed suffix ending at target_epochs."""
+    if not history_rows:
+        raise RuntimeError("Saved run history is empty")
+    epochs = [int(row["epoch"]) for row in history_rows]
+    first_epoch = epochs[0]
+    expected = list(range(first_epoch, int(target_epochs) + 1))
+    if first_epoch < 1 or epochs != expected:
+        raise RuntimeError(
+            "Saved run history must be a contiguous epoch suffix ending at "
+            f"{target_epochs}; got first={first_epoch}, last={epochs[-1]}, rows={len(epochs)}"
+        )
+    return first_epoch
+
+
 def finalize_saved_run(args: argparse.Namespace) -> None:
     """Evaluate official TEST once for an already completed training directory."""
     if not args.output.is_dir():
@@ -2937,13 +2967,23 @@ def finalize_saved_run(args: argparse.Namespace) -> None:
         for line in history_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    if len(history_rows) != args.epochs:
-        raise RuntimeError(f"Expected {args.epochs} history rows, got {len(history_rows)}")
+    history_start_epoch = _validate_history_epoch_window(history_rows, args.epochs)
     frozen_entries = read_json(frozen_path)["predictions"]
+    if not frozen_entries:
+        raise RuntimeError("Saved run has no frozen prediction checkpoints")
     final_ckpt = frozen_entries[-1]
     if int(final_ckpt["epoch"]) != args.epochs:
         raise RuntimeError("Final frozen checkpoint epoch mismatch")
     checked_file(Path(final_ckpt["path"]), str(final_ckpt["sha256"]))
+    saved_ckpt = safe_torch_load(Path(final_ckpt["path"]), torch.device("cpu"))
+    saved_prov = dict(saved_ckpt.get("provenance") or {})
+    if history_start_epoch > 1:
+        resumed_from_epoch = saved_prov.get("resumed_from_epoch")
+        if resumed_from_epoch is None or int(resumed_from_epoch) != history_start_epoch - 1:
+            raise RuntimeError(
+                "Resumed history suffix does not match final checkpoint provenance: "
+                f"history starts at {history_start_epoch}, resumed_from_epoch={resumed_from_epoch}"
+            )
 
     student_rows = [
         read_json(args.output / "train_diagnostics" / f"epoch_{int(entry['epoch']):03d}.json")
@@ -2970,8 +3010,6 @@ def finalize_saved_run(args: argparse.Namespace) -> None:
     )
     write_v2_report(args.output, args, history_rows, diag_summary, test_summary)
     total_seconds = float(sum(float(r["epoch_seconds"]) for r in history_rows))
-    saved_ckpt = safe_torch_load(Path(final_ckpt["path"]), torch.device("cpu"))
-    saved_prov = dict(saved_ckpt.get("provenance") or {})
     total_updates = args.epochs * STEPS_PER_EPOCH
     final_prov = {
         **saved_prov,
