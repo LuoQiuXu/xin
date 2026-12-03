@@ -1,0 +1,504 @@
+NTC-BCL V23 — G1 / G2 MULTI-SEED CONFIRMATION
+CIFAR-100N Real | Seeds 42 / 43 / 44 | 2026-12-03
+
+============================================================
+0. 唯一任务目标与实验边界
+============================================================
+
+本任务是最终方法选型，不是新一轮机制探索。
+
+只完成：
+- G1 = V2.3 R1 reliability gate，Seed 42 / Seed 43；
+- G2 = V2.3 R2 reliability + class-support gate，tau=4.0，Seed 42 / Seed 43；
+- 复用已经完成的 Seed 44 G1 / G2；
+- 将 G1 / G2 与现有 v2.1、v2.2(G0) 三种子结果配对比较；
+- 输出一份可复核的三种子选型报告。
+
+正式新增训练恰好四组：
+1) G1_R1_SEED42
+2) G2_R2_SEED42
+3) G1_R1_SEED43
+4) G2_R2_SEED43
+
+不得：
+- 新增 R4、R5 或其他门控变体；
+- 扫描 tau / support_floor / beta / consistency_weight；
+- 改动 BCL、Soft-BCL、Estimator、PiW、Module A、EMA、优化器、学习率、数据增强、batch size；
+- 改动训练样本、噪声标签、类别分组或测试协议；
+- 重新训练 v2.1 / v2.2 / G1 / G2 Seed44；
+- 在本任务中启动 Original BCL Seed43/44（该项属于后续独立任务）；
+- 启动 sym04 / asym04 / sym06；
+- 使用 Oracle truth 生成训练门控、缓存、训练目标或筛选样本；
+- 将 NoisyRec Few Macro 单独作为方法胜负标准；
+- 因局部指标不理想而临时增加新实验。
+
+数据集：CIFAR-100N Real，N=10,847，K=100。
+训练：ResNet-32，FP32，200 个绝对 Epoch。
+设备：单卡 CUDA；四组正式训练必须顺序执行，不得并行占用 GPU。
+
+============================================================
+1. 分支与工作树
+============================================================
+
+GitHub 仓库：LuoQiuXu/xin
+本任务分支：
+research/ntc-bcl-v23-g1-g2-multiseed-confirmation-20261203
+
+父分支：
+research/ntc-bcl-v23-r3-dual-path-support-ablation-20261203
+
+创建本任务分支时锁定的父提交：
+78ea9b702ce2896928ae213f307ac9b1fac253f2
+
+执行前：
+  git fetch origin
+  git status --short
+  git branch --show-current
+  git rev-parse HEAD
+
+必须确认：
+- 当前分支是本任务分支；
+- 本任务分支祖先包含父提交 78ea9b702ce2896928ae213f307ac9b1fac253f2；
+- 不在 v22_anti_mem 或 v23 R3 原工作树内直接切换分支；
+- 推荐使用独立 worktree：
+  .worktrees/v23_g1_g2_multiseed
+- 如果该 worktree 已存在，先检查其分支和状态，不得删除或覆盖；
+- 所有正式训练前，工作树必须 clean；
+- 正式训练 provenance 必须记录正确 Git HEAD，且 v2_source_dirty=false。
+
+建议命令（按本机路径调整，但不要改变分支名）：
+  git worktree add .worktrees/v23_g1_g2_multiseed research/ntc-bcl-v23-g1-g2-multiseed-confirmation-20261203
+  cd .worktrees/v23_g1_g2_multiseed
+  git status --short
+  git branch --show-current
+
+============================================================
+2. 已核实的基线资产与 checkpoint
+============================================================
+
+v2.2(G0) 三种子正式结果已存在，不得重跑：
+- Seed42:
+  BCL_LTN/outputs/NTC_BCL_V22_STABILIZED_cifar100n_real_seed42_20261202
+- Seed43:
+  BCL_LTN/outputs/NTC_BCL_V22_STABILIZED_cifar100n_real_seed43_20261202
+- Seed44:
+  BCL_LTN/outputs/NTC_BCL_V22_STABILIZED_cifar100n_real_seed44_20261202
+
+v2.1 三种子正式结果已存在，不得重跑：
+- Seed42:
+  BCL_LTN/outputs/NTC_BCL_V21_ESTIMATOR_ONLY_cifar100n_real_seed42_20261201
+- Seed43:
+  BCL_LTN/outputs/NTC_BCL_PAIRED_SEED43_44_20261202/seed43/estimator_only
+- Seed44:
+  BCL_LTN/outputs/NTC_BCL_PAIRED_SEED43_44_20261202/seed44/estimator_only
+
+Seed44 G1 / G2 已完成，不得重跑：
+- G1:
+  BCL_LTN/outputs/V23_PHASE2_SEED44_20261202/G1_v23_r1_cifar100n_real_seed44
+- G2:
+  BCL_LTN/outputs/V23_PHASE2_SEED44_20261202/G2_v23_r2_cifar100n_real_seed44
+
+新增 Seed42 / Seed43 的恢复 checkpoint 必须分别使用各自 v2.2(G0) 的 Ep100：
+- Seed42 checkpoint SHA256:
+  ede9f87c464c7fd92d05615f25f0fb5ce1c45031bd5c830e3f4741b3cd6a2e02
+- Seed43 checkpoint SHA256:
+  548552af1aedb7ab9bff107833e8f9112fc05bc6adede5db6bdefa26fd2d82b0
+
+run_summary.json 中记录的原始本地路径为：
+
+Seed42:
+D:\xiangmuxunlian\xin\.worktrees\v22_anti_mem\BCL_LTN\outputs\NTC_BCL_V22_STABILIZED_cifar100n_real_seed42_20261202\checkpoints\epoch_100.pth
+
+Seed43:
+D:\xiangmuxunlian\xin\.worktrees\v22_anti_mem\BCL_LTN\outputs\NTC_BCL_V22_STABILIZED_cifar100n_real_seed43_20261202\checkpoints\epoch_100.pth
+
+Codex 必须先读取对应 run_summary.json，并对本机 checkpoint 做完整 SHA256 校验。
+如果上述路径不存在，可以按对应 run_summary.json 中的 checkpoint.path 查找，但必须满足完整 SHA256；禁止猜路径、跨 Seed 使用 checkpoint、使用 Ep160 checkpoint 或重新训练 Stage I。
+
+已核实的配对初始化指纹：
+- Seed42 init_model_state_sha256:
+  11c52fe9e2b082b0c36ef025f19ae2d963dbc19c456e0d5aa17aac14fffdf440
+- Seed43 init_model_state_sha256:
+  e0331cf2eb7aefbe71f69258d252995f4fab6d880e63c95b841c56a6d47546c6
+
+已核实的共同数据身份：
+- observed_labels_sha256:
+  a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c
+- run_summary 中 indices_sha256:
+  be73a9441289dbadec4190c8c30a1bfc551434f17b33f6dc0ceea7fb77340ac7
+- paired audit 的 indices_array_sha256:
+  e0d58a4d2700c46062da852554e5d185bbee74d3c612b052ea2a839bdadf939e
+- official test file SHA256:
+  4b67687d9933c4db8f0831104447f15b93774f4f464bd0516f0f0f2ac83b7864
+
+注意：indices_sha256 与 indices_array_sha256 是不同层级的哈希字段，不得混为一谈。实际运行时分别对照各自来源字段。
+
+Ep160 必须重现各 seed 对应 v2.2(G0) 的 Student / EMA 状态：
+
+Seed42:
+- Student model_state_sha256:
+  e5223e4426e23b652060292ae1343dbecd6ec9c93b02146176f83ca8c4d6511c
+- EMA ema_state_sha256:
+  a6b1d9bfa4f84d3f4cd0b8385c31df44e924a8abecfd944ffea37109bd4a3dc8
+
+Seed43:
+- Student model_state_sha256:
+  09af4e905cb00b51c0bacccf944650f88eb225ab07d5d2a5f5cf3df5a4100171
+- EMA ema_state_sha256:
+  3dc7cf5682357204be751bb3c8d9d7e704891fe4fe1bf129db62b5f1335b42f2
+
+以上 Ep160 指纹来自各自 v2.2(G0) run_summary.json。任何一项不匹配，该组即判 invalid，不得继续作为有效候选。
+
+============================================================
+3. 关键协议：为什么从 Ep100 恢复
+============================================================
+
+R1/R2 的 reliability gate 需要严格过去的 EMA teacher probability snapshots。
+Ep160 checkpoint 不包含重建 Ep155 -> Ep160 比较所需的完整 probability cache。
+
+因此四组都必须：
+- 从各自 seed 的 v2.2 Ep100 checkpoint 恢复；
+- 使用 --epochs 200（绝对 Epoch 数，不是 100 或 40）；
+- 确定性重放 Ep101–160；
+- 重建 Ep105、110、...、155、160 的 teacher probability cache；
+- Ep161 首次 gate lookup 必须满足：
+    used_cur_epoch == 160
+    used_prev_epoch == 155
+- Ep161–200 才启用 G1 / G2 的差异化门控。
+
+不得直接从 Ep160 恢复，不得把缺失历史默认为 stable，不得静默改成从头训练。
+
+============================================================
+4. 训练参数与路径
+============================================================
+
+所有参数必须继承 Seed42 / Seed43 各自 v2.2(G0) 的既有配置。
+v2.2-stabilized preset 会启用 v2.1 Estimator-only、A3_soft_noJS_continuous 和 v2.2 reconciled_cons；G5 必须 OFF。
+
+固定参数：
+- regime=cifar100n_real
+- epochs=200
+- FP32，不启用 AMP
+- v22_stabilized=true
+- post_milestone_mode=reconciled_cons
+- post_milestone_start_epoch=161
+- post_freeze_ema_decay=0.996
+- beta_max=0.60
+- agreement_power=2.0
+- consistency_weight=0.15
+- consistency_temperature=1.0
+- conf_threshold=0.50
+- unstable_multiplier=0.25
+- support_tau=4.0
+- support_floor=0.25
+- G5=off
+- PiW-EstT + Hellinger B2(lambda_h=1.0) + Safe Floor(m_min=5)
+- Module A=A3_soft_noJS_continuous
+- transition source=raw
+- confidence_power=2.0
+- shrinkage_mass=10.0
+- prior_pseudocount=1.0
+- transition_blend=0.35
+
+数据路径：
+必须优先复用 v2.2 原始运行的本机数据路径。源码默认路径如下，若 v2.2 运行时使用显式路径，则以原始命令/本机资产为准：
+- data-root:
+  D:\xiangmuxunlian\xin\H2T\data\cifar100
+- stage1-data-root:
+  D:\xiangmuxunlian\xin\BCL_LTN\outputs\ntc_bcl_v2_stage1_data_20261126
+- indices-file:
+  D:\xiangmuxunlian\xin\BCL_AUDIT\outputs\data_audit_recheck_20261122_01\cifar100lt_if100_train_indices_seed0.npy
+- base-root:
+  D:\xiangmuxunlian\xin\BCL_LTN\outputs\BCL_sym04_seed42
+
+如果实际数据目录与上述不同，必须读取 v2.2 运行环境、已有 Codex 命令和本机文件进行确认，再显式传入正确路径。不得下载或重新生成另一份 CIFAR-100N 数据、indices 或噪声标签来替代。
+
+输出目录（本任务 worktree 内）：
+BCL_LTN/outputs/V23_G1_G2_MULTISEED_CONFIRMATION_20261203/
+
+四组正式输出：
+- G1_R1_SEED42
+- G2_R2_SEED42
+- G1_R1_SEED43
+- G2_R2_SEED43
+
+所有输出目录必须为空或不存在。若目录非空，先检查是否为本任务同一运行的可恢复产物；绝不覆盖已有结果。
+
+============================================================
+5. 已知 finalize_saved 元数据写入问题：先做最小修复
+============================================================
+
+V23 R3 已记录一个非算法工程问题：
+训练使用 --skip-test 后会先生成 run_summary.json；
+随后 --finalize-saved 在官方 TEST 完成后再次调用 json_dump(run_summary.json, ...)；
+当前 json_dump 使用 open("x")，因此在 TEST 已完成后可能因 FileExistsError 无法更新最终 run_summary。
+
+这会造成 final_test_metrics.json 已正确生成（official_test_opens=1），但 run_summary.json 仍保留训练阶段快照（official_test_opens=0、test_summary=null）。
+
+正式训练前，先在本任务分支做最小修复：
+1) 不修改 BCL_LTN/train_noisy_bcl.py 中通用 json_dump 的默认独占写入语义；
+2) 在 BCL_LTN/train_ntc_bcl_v2.py 增加一个仅用于最终 run_summary 更新的原子替换写入 helper；
+3) helper 使用同目录临时文件写完并校验 JSON 后，通过 os.replace 原子替换现有 run_summary.json；
+4) 仅将 finalize_saved_run 最后的 run_summary 写入改为该 helper；
+5) 不改变训练循环、loss、模型、门控、缓存、数据或指标计算；
+6) 增加单元测试：预先存在 run_summary.json 时，helper 能安全、完整替换；原 json_dump 的 fail-if-exists 行为仍不变；
+7) 测试不得打开 official TEST 或 truth。
+
+完成后：
+- compileall；
+- 相关单测；
+- 完整 BCL_LTN/tests；
+- 单独提交该纯元数据写入修复；
+- 确认 git status clean；
+- 正式训练的 v2_source_dirty 必须为 false。
+
+如果无法以纯 finalization-only 改动修复，先停下报告，不得用删除旧 run_summary、重复打开 TEST 或手工覆盖产物的方式绕过。
+
+============================================================
+6. 第一阶段：工程测试与 GPU Smoke（不打开 TEST）
+============================================================
+
+先运行：
+  python -m compileall -q BCL_LTN
+  python -m pytest -q BCL_LTN/tests
+
+所有测试必须通过。记录完整日志、passed / skipped 数量。
+若失败，先定位并修复；不得启动正式训练。
+
+然后各跑一个 seed42 GPU Smoke：
+- smoke_g1_seed42：gate_reliability_mode=r1
+- smoke_g2_seed42：gate_reliability_mode=r2，support_scope=both
+
+命令模板（PowerShell；OUT_ROOT 为本任务输出目录）：
+
+G1:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 42 --epochs 200 --output "$OUT_ROOT\smoke_g1_seed42" --v22-stabilized --v22-gate-reliability-mode r1 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both --smoke-only
+
+G2:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 42 --epochs 200 --output "$OUT_ROOT\smoke_g2_seed42" --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both --smoke-only
+
+Smoke 必须确认：
+- passed=true；
+- official_test_opens=0；
+- truth_opens=0；
+- method_mode 分别正确；
+- G1/R1、G2/R2 配置正确；
+- 所有 gate 值有限，处于合法范围；
+- cache lookup 严格因果；
+- uses_oracle_truth=false；
+- G2 的 FC / consistency 两条路径都确实使用 support multiplier；
+- 无 CUDA OOM、无 NaN、无数据泄漏。
+
+Smoke 不通过立即停止，不得进入正式训练。
+
+============================================================
+7. 第二阶段：四组正式续训（顺序执行）
+============================================================
+
+PowerShell 变量模板：
+  $OUT_ROOT = "<本任务 worktree>\BCL_LTN\outputs\V23_G1_G2_MULTISEED_CONFIRMATION_20261203"
+  $EP100_42 = "D:\xiangmuxunlian\xin\.worktrees\v22_anti_mem\BCL_LTN\outputs\NTC_BCL_V22_STABILIZED_cifar100n_real_seed42_20261202\checkpoints\epoch_100.pth"
+  $EP100_43 = "D:\xiangmuxunlian\xin\.worktrees\v22_anti_mem\BCL_LTN\outputs\NTC_BCL_V22_STABILIZED_cifar100n_real_seed43_20261202\checkpoints\epoch_100.pth"
+
+如本机路径不同，以对应 run_summary.json 中的 checkpoint.path 为准，并再次验证完整 SHA256。
+
+G1 / Seed42:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 42 --epochs 200 --output "$OUT_ROOT\G1_R1_SEED42" --resume-checkpoint "$EP100_42" --skip-test --v22-stabilized --v22-gate-reliability-mode r1 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+G2 / Seed42:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 42 --epochs 200 --output "$OUT_ROOT\G2_R2_SEED42" --resume-checkpoint "$EP100_42" --skip-test --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+G1 / Seed43:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 43 --epochs 200 --output "$OUT_ROOT\G1_R1_SEED43" --resume-checkpoint "$EP100_43" --skip-test --v22-stabilized --v22-gate-reliability-mode r1 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+G2 / Seed43:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 43 --epochs 200 --output "$OUT_ROOT\G2_R2_SEED43" --resume-checkpoint "$EP100_43" --skip-test --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+顺序固定：
+1) Seed42-G1
+2) Seed42-G2
+3) Seed43-G1
+4) Seed43-G2
+
+每组训练结束后先不要 finalize TEST。先检查训练产物和配对协议。
+
+训练阶段硬要求：
+- history.jsonl 必须是连续 Ep101–200；
+- provenance.resumed_from_epoch=100；
+- G1 method_mode=v23_r1_gate_reliability；
+- G2 method_mode=v23_r2_gate_reliability_support；
+- module_a_mode=a3_soft_nojs_continuous；
+- g5_mode=off；
+- PiW_applied=true；
+- prior_calibration_applied=true；
+- v2_source_dirty=false；
+- training-stage official_test_opens=0；
+- 两组的 seed、observed labels、indices、test-file 身份正确；
+- Ep161 第一笔 cache lookup 为 cur=160 / prev=155；
+- Ep161–200 所有 cache lookup 严格因果，uses_oracle_truth=false；
+- Ep101–160 和 Ep161–200 的 sample_order_sha256，分别在同 seed 的 G1 / G2 之间完全匹配；
+- Ep101–160 sample order 与对应 v2.2(G0) 原始 history 完全匹配；
+- Ep160 Student / EMA SHA256 与本文件第 2 节给出的该 seed v2.2(G0) Ep160 指纹完全匹配；
+- G1 与 G2 的 Ep160 Student / EMA 指纹彼此完全相同；
+- Ep161–200 的 G1/G2 sample order 继续完全一致；
+- history 中应有 R1/R2 所需 gate / reliability / support telemetry。
+
+任一硬核验失败：
+- 该组标记 INVALID；
+- 不 finalize official TEST；
+- 不把失败组纳入均值；
+- 先报告具体差异和原因；
+- 不允许通过改 seed、重置 RNG、改参数或删除不匹配日志来“修复”。
+
+============================================================
+8. 第三阶段：四组官方 TEST（每组严格一次）
+============================================================
+
+只有四组训练都完成且第 7 节全部硬核验通过后，才开始最终 TEST。
+每组只执行一次 --finalize-saved，不重新训练、不重复评测。
+
+G1 Seed42:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 42 --epochs 200 --output "$OUT_ROOT\G1_R1_SEED42" --finalize-saved --v22-stabilized --v22-gate-reliability-mode r1 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+G2 Seed42:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 42 --epochs 200 --output "$OUT_ROOT\G2_R2_SEED42" --finalize-saved --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+G1 Seed43:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 43 --epochs 200 --output "$OUT_ROOT\G1_R1_SEED43" --finalize-saved --v22-stabilized --v22-gate-reliability-mode r1 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+G2 Seed43:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 43 --epochs 200 --output "$OUT_ROOT\G2_R2_SEED43" --finalize-saved --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope both
+
+每组 final_test_metrics.json 必须记录：
+- official_test_opens=1；
+- checkpoint SHA 与 Epoch200 checkpoint 一致；
+- Student 与 EMA Teacher 指标；
+- per_class_correct；
+- test_file_sha256 与既有基线相同。
+
+finalize_saved 不得再次打开 truth。保留训练阶段已有的 post-hoc truth audit 计数，不要将其误报为训练 Oracle 使用。
+
+若 finalize 过程报错：
+- 先检查 final_test_metrics.json 是否已存在；
+- 若文件存在且 official_test_opens=1，绝对禁止再次运行 finalize；
+- 只允许修复/补齐非评测元数据，并保留唯一一次 TEST 结果；
+- 若 final_test_metrics 不存在，先检查是否已经发生 TEST open；只有确认 opens=0 才能重新执行；
+- 不得删除 final_test_metrics 或清空 TEST 计数来重跑。
+
+============================================================
+9. 第四阶段：三种子配对审计与论文表格
+============================================================
+
+新增一个轻量、可测试的审计脚本：
+  BCL_LTN/audit_v23_g1_g2_multiseed.py
+
+它只读已有 JSON / CSV / checkpoint 元数据，不运行模型、不打开数据集、不访问 TEST、不访问 Oracle truth。
+
+候选方法：
+- v2.1 Estimator-only；
+- v2.2 Stabilized (G0)；
+- G1 / R1；
+- G2 / R2 tau=4.0。
+
+Seed42 / Seed43：
+- 使用本任务新跑的 G1/G2；
+- 使用既有 v2.1 / v2.2 结果。
+
+Seed44：
+- 使用既有 V23_PHASE2_SEED44 的 G1/G2；
+- 使用既有 v2.1 / v2.2 结果。
+
+审计脚本必须检查：
+- 每个方法/seed 的 method_mode、seed、regime、epochs_completed；
+- 每个 run 的 official_test_opens=1；
+- test_file_sha256 一致；
+- observed_labels_sha256、indices 身份一致；
+- paired_group_id 与 seed 对应；
+- checkpoint Epoch200 SHA 与 final_test_metrics 对应；
+- G1/G2 Ep160 状态 SHA 和样本顺序符合共同重放要求；
+- 没有重复运行或缺失 seed；
+- 不得把 smoke 结果当正式结果。
+
+主要输出：
+1) V23_G1_G2_MULTISEED_AUDIT.json
+2) V23_G1_G2_MULTISEED_CONFIRMATION_REPORT.md
+3) v23_g1_g2_multiseed_metrics.csv
+4) v23_g1_g2_multiseed_paired_deltas.csv
+
+报告表格必须同时列出 Student 与 EMA Teacher：
+- Overall；
+- Many；
+- Medium；
+- Few；
+- 0% 死亡类数量；
+- Clean All / Clean Few（若诊断产物提供）；
+- Mem All / Mem obsFew（若诊断产物提供）；
+- NoisyRec Macro / Few Macro / Few Micro（若诊断产物提供）。
+
+指标来源必须明确：
+- TEST 指标来自 final_test_metrics.json 或可信 run_summary.test_summary；
+- Clean / Mem / NoisyRec 指标来自既有 train_diagnostics.csv、online_em_truth_audit.json 或同 Seed44 R3 报告所使用的同口径诊断产物；
+- 不得从 TEST 指标反推训练诊断；
+- 若某项没有可靠来源，标记 NA，不得补造。
+
+统计：
+- 每个方法展示 3 seeds 的 mean ± sample standard deviation（ddof=1）；
+- 同时展示逐 seed paired delta 和 mean paired delta；
+- 报告每个指标的 3/3、2/3、1/3 胜出情况；
+- 不计算或宣称统计显著性，不把 3 seeds 的小差异描述成显著提升；
+- 保留逐类别结果，尤其是 Clean Few <=5、class 89 / 85 / 96 / 55 / 86；
+- NoisyRec Few Macro 只作诊断，不作为单独胜负标准；必须同时报告 NoisyRec Few Micro 和分母/样本数，避免 class 86 单样本造成宏平均误判。
+
+============================================================
+10. 预先固定的选型规则
+============================================================
+
+主比较视角：EMA Teacher 官方 TEST；Student 作为一致性/稳健性辅助视角。
+核心目标：在抗记忆与纠错能力不被明显破坏的前提下，保护极弱尾类，避免死亡类。
+
+先比较 G2 vs G1。只有同时满足以下条件，才把 G2 选为优先候选：
+1) 三种子 EMA Few 平均配对增益至少 +0.30 pp；
+2) 至少 2/3 seeds 的 EMA Few 不低于 G1；
+3) 三种子 EMA Overall 平均配对差不低于 -0.20 pp；
+4) EMA 0% 死亡类数量的三种子总量不高于 G1；
+5) Student 结果没有出现与 EMA 相反且明显更差的系统性趋势。
+
+若 G2 未通过以上门槛，优先考虑 G1，不得事后降低阈值。
+
+随后比较最终候选（G1 或 G2）与 v2.1 / v2.2：
+- 必须完整展示 Overall、Few、Medium、Many、死亡类、Clean Few、Mem、NoisyRec；
+- 若最终候选的 EMA Overall 均值比 v2.1 与 v2.2 中较强者低超过 0.30 pp，且没有明确的 Few / 死亡类 / 记忆率补偿收益，则不得宣称它是更优完整方法；
+- 若 G1/G2 均不能提供稳定、可解释的增量，保留 v2.1 或 v2.2 作为最终基线；
+- 不允许为了得到 NT-BCL 名称而强行选择 G1/G2；
+- 所有门槛都按预先规定执行，不得根据实验结果临时修改。
+
+Seed44 的 R3 证据已经表明 FC 路径存在 Few / Medium 权衡，NoisyRec Few Macro 有单样本伪影。本任务只做跨 seed 稳定性确认，不再扩展 FC/KL 单路径消融或 tau 搜索。
+
+============================================================
+11. 最终提交与交付
+============================================================
+
+提交前必须：
+- 保留四组完整训练产物、checkpoint、history、diagnostics、audit；
+- 保存完整测试日志、pytest 日志、smoke 日志；
+- 输出第 9 节四个审计产物；
+- 更新本任务 REPORT，明确 VALID / INVALID；
+- 记录所有运行的 Git HEAD、源文件 SHA、配置、checkpoint SHA；
+- 确认正式训练 provenance v2_source_dirty=false；
+- 确认每个正式 run 只打开官方 TEST 一次；
+- 不提交数据集副本、环境缓存、临时 checkpoint 副本或无关文件；
+- git status、git diff、git diff --check；
+- 提交代码修复、审计脚本、审计测试和最终报告；
+- push 本任务分支。
+
+最终向用户汇报：
+1) 四组是否全部 VALID；
+2) G1/G2 三种子 mean ± std；
+3) 相对 v2.1 / v2.2 的 paired delta；
+4) Few、0% 死亡类、Medium、Overall 的权衡；
+5) Mem / NoisyRec 的机制指标；
+6) 最终推荐 G1、G2，还是保留 v2.1/v2.2；
+7) 不要提出下一轮门控变体，不要自动启动 Original BCL 或 sym04。
+
+本任务完成的定义：
+四组正式训练有效 + 四次唯一 TEST 完成 + 三种子配对审计通过 + 最终选型报告提交。
