@@ -25,10 +25,13 @@ training samples:
        r_conf_i = clip(p_max_i / conf_threshold, 0, 1)
        r_stable_i = 1 if argmax p_{t-1}(x_i) == argmax p_t(x_i) else unstable_multiplier
      using strictly past (t-1 < t < current_epoch) EMA eval caches.
-   - R2 ("r2"): beta_i^{R2} = beta_i^{R1} * r_support(y_obs_i), where
-       r_support(c) = clip(anchor_support_t[c] / support_tau, support_floor, 1)
-     using purely non-oracle training-time EM anchor support of the questioned
-     observed class.
+   - R2 ("r2"): by default, the same r_support(y_obs_i) multiplier scales
+     both the reconciled forward-target beta and the balanced KL consistency
+     gate, where r_support(c) = clip(anchor_support_t[c] / support_tau,
+     support_floor, 1), using purely non-oracle training-time EM anchor support.
+   - R3 support_scope ("both" | "fc_only" | "kl_only") isolates whether R2's
+     class-support multiplier acts on the forward-target path, the KL path, or
+     both; the default "both" preserves the exact frozen R2 behavior.
 """
 from __future__ import annotations
 
