@@ -44,6 +44,7 @@ from BCL_LTN.ntc_bcl_v2_losses import EstimatedTransitionForwardCorrection
 
 VALID_V22_MODES = ("off", "reconciled_cons")
 VALID_GATE_RELIABILITY_MODES = ("off", "r1", "r2")
+VALID_SUPPORT_SCOPES = ("both", "fc_only", "kl_only")
 
 
 def _tensor_sha256(tensor: torch.Tensor) -> str:
@@ -71,6 +72,7 @@ class PostMilestoneAntiMemConfig:
     unstable_multiplier: float = 0.25
     support_tau: float = 4.0
     support_floor: float = 0.25
+    support_scope: str = "both"
 
     def __post_init__(self) -> None:
         if self.mode not in VALID_V22_MODES:
@@ -81,6 +83,14 @@ class PostMilestoneAntiMemConfig:
             raise ValueError(
                 f"gate_reliability_mode must be one of {VALID_GATE_RELIABILITY_MODES}, "
                 f"got {self.gate_reliability_mode!r}"
+            )
+        if self.support_scope not in VALID_SUPPORT_SCOPES:
+            raise ValueError(
+                f"support_scope must be one of {VALID_SUPPORT_SCOPES}, got {self.support_scope!r}"
+            )
+        if self.support_scope != "both" and self.gate_reliability_mode != "r2":
+            raise ValueError(
+                "support_scope other than 'both' requires gate_reliability_mode='r2'"
             )
         if int(self.start_epoch) < 1:
             raise ValueError(f"post_milestone_start_epoch must be >= 1, got {self.start_epoch}")
@@ -142,6 +152,8 @@ class PostMilestoneAntiMemConfig:
             "consistency_temperature": float(self.consistency_temperature),
             "gate_reliability_mode": self.gate_reliability_mode,
         }
+        if self.support_scope != "both":
+            out["support_scope"] = self.support_scope
         if self.gate_reliability_mode != "off":
             out.update({
                 "conf_threshold": float(self.conf_threshold),
@@ -388,6 +400,7 @@ def build_v22_config(args) -> PostMilestoneAntiMemConfig:
         unstable_multiplier=float(getattr(args, "v22_unstable_multiplier", 0.25)),
         support_tau=float(getattr(args, "v22_support_tau", 4.0)),
         support_floor=float(getattr(args, "v22_support_floor", 0.25)),
+        support_scope=str(getattr(args, "v22_support_scope", "both")),
     )
 
 
@@ -402,11 +415,18 @@ def compute_reconciled_forward_and_consistency(
     class_anchor_support: Optional[torch.Tensor] = None,
     eps: float = 1e-12,
 ) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, float]]:
-    """Compute eval-teacher reconciled forward loss and outlier-gated balanced KL consistency.
+    """Compute reconciled FC targets and teacher-to-student balanced KL consistency.
+
+    support_scope routes the R2 class-support multiplier independently:
+    both preserves the frozen shared gate, fc_only applies support only to the
+    reconciled forward-target mixture, and kl_only applies it only to the
+    teacher-to-student KL consistency path. The KL direction is
+    KL(teacher_bal_tau || student_bal_tau).
 
     When cfg.beta_max == 0 and cfg.consistency_weight == 0, lc_loss reduces to
     standard EstimatedTransitionForwardCorrection(v1_logits, observed).
-    When cfg.gate_reliability_mode == "off", behavior matches frozen v2.2 exactly.
+    When cfg.gate_reliability_mode == "off" and support_scope is both,
+    behavior matches frozen v2.2 exactly.
     """
     if not cfg.enabled:
         raise ValueError("compute_reconciled_forward_and_consistency requires an active v22 config")
@@ -475,7 +495,21 @@ def compute_reconciled_forward_and_consistency(
                 r_support = torch.ones_like(r_conf)
             effective_gate = contradiction_gate * r_conf * r_stable * r_support
 
-        beta = float(cfg.beta_max) * effective_gate
+        # Preserve the exact legacy R2 multiplication path for the default
+        # both scope. Independent scopes are permitted only for R2.
+        if cfg.support_scope == "both":
+            fc_gate = effective_gate
+            cons_gate = effective_gate
+        else:
+            base_gate = contradiction_gate * r_conf * r_stable
+            if cfg.support_scope == "fc_only":
+                fc_gate = base_gate * r_support
+                cons_gate = base_gate
+            else:  # validated kl_only
+                fc_gate = base_gate
+                cons_gate = base_gate * r_support
+
+        beta = float(cfg.beta_max) * fc_gate
 
         teacher_clean_joint = teacher_bal * correction.prior.to(teacher_bal).unsqueeze(0)
         teacher_clean = teacher_clean_joint / teacher_clean_joint.sum(dim=1, keepdim=True).clamp_min(eps)
@@ -498,7 +532,7 @@ def compute_reconciled_forward_and_consistency(
             teacher_bal_tau = tempered / tempered.sum(dim=1, keepdim=True).clamp_min(eps)
     stu_bal_log_tau = F.log_softmax(v1_logits / tau, dim=1)
     per_sample_kl = F.kl_div(stu_bal_log_tau, teacher_bal_tau, reduction="none").sum(dim=1)
-    cons_loss = (effective_gate * per_sample_kl).mean() * (tau * tau)
+    cons_loss = (cons_gate * per_sample_kl).mean() * (tau * tau)
 
     if not bool(torch.isfinite(lc_loss)) or not bool(torch.isfinite(cons_loss)):
         raise RuntimeError("Non-finite v22 reconciled forward or consistency loss")
@@ -514,4 +548,14 @@ def compute_reconciled_forward_and_consistency(
         "v22_rel_support_mean": float(r_support.mean().item()),
         "v22_stable_fraction": stable_frac,
     }
+    if cfg.support_scope != "both":
+        ones = torch.ones_like(r_support)
+        fc_rel_support = r_support if cfg.support_scope == "fc_only" else ones
+        cons_rel_support = r_support if cfg.support_scope == "kl_only" else ones
+        diag.update({
+            "v22_fc_rel_support_mean": float(fc_rel_support.mean().item()),
+            "v22_cons_rel_support_mean": float(cons_rel_support.mean().item()),
+            "v22_fc_gate_mean": float(fc_gate.mean().item()),
+            "v22_cons_gate_mean": float(cons_gate.mean().item()),
+        })
     return lc_loss, cons_loss, diag
