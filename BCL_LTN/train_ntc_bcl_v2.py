@@ -1318,12 +1318,27 @@ def run_gpu_smoke(
             )
         if not 0.0 <= float(step["v22_beta_mean"]) <= float(v22_cfg.beta_max) + 1e-6:
             raise RuntimeError(f"v22_beta_mean out of bounds: {step['v22_beta_mean']}")
+        if v22_cfg.support_scope != "both":
+            fc_rel_support = float(step["v22_fc_rel_support_mean"])
+            cons_rel_support = float(step["v22_cons_rel_support_mean"])
+            fc_gate_mean = float(step["v22_fc_gate_mean"])
+            cons_gate_mean = float(step["v22_cons_gate_mean"])
+            if not all(
+                math.isfinite(v) and 0.0 <= v <= 1.0
+                for v in (fc_rel_support, cons_rel_support, fc_gate_mean, cons_gate_mean)
+            ):
+                raise RuntimeError("R3 Smoke path telemetry must be finite and lie in [0, 1]")
+            if v22_cfg.support_scope == "fc_only" and abs(cons_rel_support - 1.0) > 1e-6:
+                raise RuntimeError("R3 FC-only Smoke must leave KL support multiplier at 1.0")
+            if v22_cfg.support_scope == "kl_only" and abs(fc_rel_support - 1.0) > 1e-6:
+                raise RuntimeError("R3 KL-only Smoke must leave FC support multiplier at 1.0")
         if truth_gate.opens or truth_gate.denied or test_gate.opens or test_gate.denied:
             raise RuntimeError("Isolation gate violated during v22 GPU Smoke")
         records["v22_active"] = {
             "passed": True,
             "v22_mode": v22_cfg.mode,
             "gate_reliability_mode": v22_cfg.gate_reliability_mode,
+            "support_scope": v22_cfg.support_scope,
             "epoch_index": ep_idx,
             "epoch_seed": epoch_seed,
             "lr": lr,
@@ -1336,7 +1351,8 @@ def run_gpu_smoke(
         }
         print(
             f"[SMOKE v22:active({v22_cfg.mode})] LC={step['loss_lc']:.4f} Cons={step['loss_cons']:.4f} "
-            f"BCL={step['loss_bcl']:.4f} beta={step['v22_beta_mean']:.3f} ema_alpha={step['ema_alpha']:.4f}",
+            f"BCL={step['loss_bcl']:.4f} beta={step['v22_beta_mean']:.3f} "
+            f"support_scope={v22_cfg.support_scope} ema_alpha={step['ema_alpha']:.4f}",
             flush=True,
         )
         del model, ema_teacher, correction, contrastive, optimizer
