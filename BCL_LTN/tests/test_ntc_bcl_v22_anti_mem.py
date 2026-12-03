@@ -704,3 +704,16 @@ def test_v23_r3_sgd_step_exposes_path_specific_gate_telemetry():
     assert "v22_fc_gate_mean" in step
     assert "v22_cons_gate_mean" in step
     assert step["expected_grad_none"] == []
+
+
+def test_resume_finalizer_accepts_only_full_or_contiguous_epoch_suffixes():
+    full = [{"epoch": ep} for ep in range(1, 201)]
+    resumed = [{"epoch": ep} for ep in range(161, 201)]
+    assert train_mod._validate_history_epoch_window(full, 200) == 1
+    assert train_mod._validate_history_epoch_window(resumed, 200) == 161
+    with pytest.raises(RuntimeError, match="contiguous epoch suffix"):
+        train_mod._validate_history_epoch_window(
+            [{"epoch": 161}, {"epoch": 163}, {"epoch": 164}], 164
+        )
+    with pytest.raises(RuntimeError, match="contiguous epoch suffix"):
+        train_mod._validate_history_epoch_window([{"epoch": 161}], 200)
