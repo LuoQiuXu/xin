@@ -2462,6 +2462,11 @@ def train_v2(args: argparse.Namespace) -> None:
             v22_rel_stable_sum = 0.0
             v22_rel_support_sum = 0.0
             v22_stable_sum = 0.0
+            v22_fc_rel_support_sum = 0.0
+            v22_cons_rel_support_sum = 0.0
+            v22_fc_gate_sum = 0.0
+            v22_cons_gate_sum = 0.0
+            v22_path_telemetry_seen = False
             denom_min = float("inf")
             seen = correct = 0
             all_indices = []
@@ -2544,6 +2549,12 @@ def train_v2(args: argparse.Namespace) -> None:
                 v22_rel_stable_sum += float(step["v22_rel_stable_mean"]) * bs
                 v22_rel_support_sum += float(step["v22_rel_support_mean"]) * bs
                 v22_stable_sum += float(step["v22_stable_fraction"]) * bs
+                if "v22_fc_rel_support_mean" in step:
+                    v22_fc_rel_support_sum += float(step["v22_fc_rel_support_mean"]) * bs
+                    v22_cons_rel_support_sum += float(step["v22_cons_rel_support_mean"]) * bs
+                    v22_fc_gate_sum += float(step["v22_fc_gate_mean"]) * bs
+                    v22_cons_gate_sum += float(step["v22_cons_gate_mean"]) * bs
+                    v22_path_telemetry_seen = True
                 denom_min = min(denom_min, step["denominator_weight_min"])
                 correct += step["observed_correct"]
                 seen += bs
@@ -2811,6 +2822,14 @@ def train_v2(args: argparse.Namespace) -> None:
                 "epoch_seconds": ep_elapsed,
                 "sample_order_sha256": array_hash(order),
             }
+            if v22_path_telemetry_seen:
+                row.update({
+                    "v22_support_scope": v22_cfg.support_scope,
+                    "v22_fc_rel_support_mean": float(v22_fc_rel_support_sum / seen),
+                    "v22_cons_rel_support_mean": float(v22_cons_rel_support_sum / seen),
+                    "v22_fc_gate_mean": float(v22_fc_gate_sum / seen),
+                    "v22_cons_gate_mean": float(v22_cons_gate_sum / seen),
+                })
             if epoch in ckpt_epochs:
                 ckpt_path = ckpt_dir / f"epoch_{epoch:03d}.pth"
                 ckpt_meta = save_checkpoint(
