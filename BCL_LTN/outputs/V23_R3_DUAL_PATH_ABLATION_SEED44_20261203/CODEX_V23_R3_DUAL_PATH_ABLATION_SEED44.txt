@@ -1,0 +1,378 @@
+NTC-BCL V23 R3 — DUAL-PATH SUPPORT ABLATION
+Seed 44 | CIFAR-100N Real | 2026-12-03
+
+============================================================
+0. 任务目标与实验边界
+============================================================
+
+本任务只回答一个问题：
+
+R2 的类别支撑缩放 r_support(y_obs) 应当同时控制：
+(A) reconciled Forward-Correction 标签目标混合路径，还是
+(B) teacher-to-student balanced KL consistency 路径，
+还是两者都控制？
+
+本轮是严格的 2×2 Factorial Ablation。只新增 FC-only 与 KL-only 两组，复用已经完成的 G1_R1 和 G2_tau4 作为另外两格。不做 support_tau 搜索，不改其他算法模块，不启动多种子。
+
+实验分组：
+- G1_R1 = (FC support OFF, KL support OFF)，现有 R1 基线。
+- FC-only = (FC support ON, KL support OFF)，本轮新增。
+- KL-only = (FC support OFF, KL support ON)，本轮新增。
+- G2_tau4 = (FC support ON, KL support ON)，现有 R2 tau=4.0 基线。
+
+固定：
+- regime=cifar100n_real
+- seed=44
+- epochs=200
+- support_tau=4.0
+- support_floor=0.25
+- beta_max=0.60
+- agreement_power=2.0
+- consistency_weight=0.15
+- consistency_temperature=1.0
+- conf_threshold=0.50
+- unstable_multiplier=0.25
+- post_freeze_ema_decay=0.996
+- start_epoch=161
+- FP32；不启用 AMP
+- G5 OFF；保持 v2.1 Estimator-only + A3_soft_noJS_continuous
+- 数据、索引、初始化、优化器、batch、增强、训练步数、EM 配置全部沿用 G2_tau4 Seed44。
+
+禁止：
+- 不改 BCL、Soft-BCL、Estimator、Module A、EMA、优化器或数据增强。
+- 不改变 tau/floor 或其他超参数。
+- 不用 offline Δq 作为训练准入条件或性能替代指标。
+- 不使用 Oracle truth 生成门控、缓存或训练目标。
+- 不直接从 Ep160 checkpoint 恢复 R1/R2（原因见第 3 节）。
+- 不要在 smoke 阶段打开 official TEST。
+- 不要为了绕过失败而静默改成从头训练；遇到协议问题先停下报告。
+
+============================================================
+1. 分支与源码
+============================================================
+
+仓库：LuoQiuXu/xin
+分支：research/ntc-bcl-v23-r3-dual-path-support-ablation-20261203
+冻结父提交：9675bcff2f0196f51233db148d54b350927b354a
+
+先执行：
+  git fetch origin
+  git checkout research/ntc-bcl-v23-r3-dual-path-support-ablation-20261203
+  git pull --ff-only
+  git status --short
+  git rev-parse HEAD
+
+必须确认：
+- 当前分支名称完全匹配。
+- 工作树干净。
+- 分支祖先包含冻结父提交 9675bcff2f0196f51233db148d54b350927b354a。
+- 不要 cherry-pick R2 tau=2.5 的训练代码；tau25 只作为已失败的历史审计结果。
+- 运行时 v2_source_dirty=false。
+
+R3 已实现的工程改动：
+1) BCL_LTN/ntc_bcl_v22_anti_mem.py
+   - PostMilestoneAntiMemConfig 新增 support_scope:
+     "both" | "fc_only" | "kl_only"，默认 "both"。
+   - both 必须保持旧 R2 的计算顺序、loss、gradient 和 diagnostics 完全一致。
+   - 非 both 只允许 gate_reliability_mode="r2"。
+   - 默认 both 时 to_dict() 不写 support_scope，避免旧配置 provenance 无谓变化。
+   - FC-only / KL-only 新增独立支路 telemetry。
+2) BCL_LTN/train_ntc_bcl_v2.py
+   - 新增 CLI --v22-support-scope。
+   - method_mode 分别标记 v23_r3_fc_only_support_gate / v23_r3_kl_only_support_gate。
+   - history.jsonl 按 epoch 汇总四项独立遥测：
+     v22_fc_rel_support_mean
+     v22_cons_rel_support_mean
+     v22_fc_gate_mean
+     v22_cons_gate_mean
+   - GPU Smoke 对未缩放支路的 support multiplier=1.0 作硬断言。
+   - R1/R2 若缺少严格过去缓存历史则 fail-fast。
+   - finalize_saved_run 支持完整 Epoch 历史或连续的 resumed suffix，并验证 resumed_from_epoch。
+3) BCL_LTN/tests/test_ntc_bcl_v22_anti_mem.py
+   - both 与旧共享门控公式的逐位/数值回归测试。
+   - FC-only / KL-only 路径路由测试。
+   - CLI、method label、to_dict 向后兼容测试。
+   - SGD Smoke 遥测传播测试。
+   - resumed history suffix 测试。
+
+============================================================
+2. 数学定义（必须按此审计）
+============================================================
+
+令：
+  g_base = contradiction_gate * r_conf * r_stable
+  r_support = clip(anchor_support[y_obs] / support_tau, support_floor, 1)
+
+路径门控：
+  g_fc = g_base * r_support，scope 为 both 或 fc_only；
+        否则 g_fc = g_base。
+
+  g_cons = g_base * r_support，scope 为 both 或 kl_only；
+          否则 g_cons = g_base。
+
+标签目标路径：
+  beta_i = beta_max * g_fc_i
+  y_tilde_i = (1-beta_i) * one_hot(y_obs_i)
+              + beta_i * p_teacher_obs_i
+  lc_loss 使用 y_tilde_i。
+
+一致性路径：
+  per_sample_kl = KL(p_teacher_bal_tau || p_student_bal_tau)
+  cons_loss = mean(g_cons_i * per_sample_kl_i) * tau^2
+  total_loss = compose_group_loss("BCL", lc_loss, bcl_loss)
+               + consistency_weight * cons_loss
+
+特别注意：
+- F.kl_div(stu_bal_log_tau, teacher_bal_tau) 的方向是
+  KL(teacher_bal_tau || student_bal_tau)，不能写反。
+- Soft-BCL 的 q 仍直接来自 EMA Teacher，不受 r_support 直接乘法调制。
+- v22_beta_mean 是 FC 路径 beta 的均值，不是 KL 路径强度。
+- both 必须完全复现旧共享门控，不得因为重构造成任何数值漂移。
+
+============================================================
+3. 为什么必须从 Ep100 恢复，而不是 Ep160
+============================================================
+
+当前 checkpoint 保存了 Student、EMA、Optimizer、DataLoader generator、
+prior/transition 和 Module A state，但没有保存 EvalTeacherProbabilityCache
+的 Ep155 / Ep160 两份 teacher probability tensors。
+
+R1/R2 的 r_stable 需要两个严格过去的 EMA eval snapshots。
+若直接从 Ep160 checkpoint 恢复，cache 为空；Ep161 只能得到单份快照，
+无法重建真实的 Ep155 -> Ep160 稳定性比较。不能把缺失历史默认为 stable。
+
+因此本协议必须：
+- 从现有 G2_tau4 / Seed44 / CIFAR100N Real 的 epoch_100.pth 恢复；
+- 确定性重放 Epoch 101–160；
+- 让 v22_cache 在 EM updates 中重新积累 Ep105、110、...、155、160；
+- 在 Ep161 第一次门控查询时，强制验证：
+    used_cur_epoch == 160
+    used_prev_epoch == 155
+- Ep160 Student SHA256 与 EMA SHA256 必须分别匹配冻结 G2_tau4 Ep160；
+- FC-only 和 KL-only 两组都必须匹配。
+
+先定位 G2_tau4 Seed44 的真实本地输出目录。必须读取 run_summary.json、
+train_predictions_frozen.json、checkpoint 元数据和 v22_config，确认：
+- regime=cifar100n_real
+- seed=44
+- method_mode 对应 G2 R2
+- support_tau=4.0
+- support_floor=0.25
+- Ep100 checkpoint 存在且 SHA256 校验通过
+- checkpoint 内部 epoch=100
+- checkpoint 含 model_state、ema_model_state、optimizer_state、
+  loader_generator_state、estimated_clean_prior、estimated_transition、
+  module_a_state
+- checkpoint 的初始化/数据 manifest 与 G1/G2 基线一致。
+
+优先使用 G2_tau4 的 epoch_100.pth；不要用 tau25、v2.1 或 G1 的 checkpoint。
+FC-only 和 KL-only 必须使用完全相同的 Ep100 checkpoint 文件。
+若无法找到或验证该 checkpoint，立即停止并报告，不得猜路径或退化为 Ep160 直接恢复。
+
+============================================================
+4. 第一阶段：测试与 Smoke（不打开 TEST）
+============================================================
+
+先运行：
+  python -m compileall -q BCL_LTN
+  python -m pytest -q BCL_LTN/tests
+
+所有测试必须通过；记录 passed / skipped 数量和完整日志。
+若有任何失败，先修复并重新完整运行，不得启动正式训练。
+
+然后分别运行 FC-only 和 KL-only GPU Smoke。命令模板如下；
+将 <OUT_ROOT> 替换为本机新的、空的输出目录：
+
+FC-only:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 44 --epochs 200 --output <OUT_ROOT>\smoke_fc_only --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope fc_only --smoke-only
+
+KL-only:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 44 --epochs 200 --output <OUT_ROOT>\smoke_kl_only --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope kl_only --smoke-only
+
+Smoke 必须验证：
+- passed=true
+- official_test_opens=0
+- truth_opens=0
+- FC-only:
+    v22_fc_rel_support_mean 在 [support_floor, 1]
+    v22_cons_rel_support_mean == 1.0
+- KL-only:
+    v22_fc_rel_support_mean == 1.0
+    v22_cons_rel_support_mean 在 [support_floor, 1]
+- v22_fc_gate_mean / v22_cons_gate_mean 有限且在 [0,1]。
+- gate_reliability_mode=r2，support_tau=4.0，support_floor=0.25。
+- all_lookups_strictly_causal=true，uses_oracle_truth=false。
+- 记录实际 smoke JSON 路径、Git HEAD、method_mode、两个支路的门控统计。
+若 smoke 没有输出独立路径 telemetry，不得进入正式训练。
+
+============================================================
+5. 第二阶段：正式训练（只新增两组）
+============================================================
+
+先把 G2_tau4 epoch_100.pth 的完整路径记为 $EP100。
+两组使用同一个 $EP100、相同数据根目录和相同训练参数。
+每组 output 必须是新的空目录。
+
+PowerShell 命令模板：
+
+FC-only:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 44 --epochs 200 --output "$OUT_ROOT\FC_ONLY_SEED44" --resume-checkpoint "$EP100" --skip-test --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope fc_only
+
+KL-only:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 44 --epochs 200 --output "$OUT_ROOT\KL_ONLY_SEED44" --resume-checkpoint "$EP100" --skip-test --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope kl_only
+
+其余数据路径、batch size、优化器、学习率、增强、EM 参数和所有超参数，
+必须与 G2_tau4 Seed44 原始运行完全一致。若原始运行使用非默认路径或参数，
+必须从原始 run metadata / Codex 命令中复用，不得自行猜测。
+
+重要：
+- --epochs 必须是 200，不是 40；checkpoint 的 epoch 是绝对 Epoch。
+- --resume-checkpoint 必须与 --skip-test 同时使用。
+- Ep101–160 是共同重放区间，support_scope 在此阶段尚未启用；
+  两组必须逐 epoch 复现 G2_tau4 的 Student / EMA 状态。
+- Ep161–200 才是实际干预区间。
+- 每组训练结束先保持 official TEST 未打开；记录 train-side truth audit、
+  cache leakage audit、history.jsonl、run_summary 和 checkpoint SHA。
+
+正式训练后的硬核验：
+1) Ep160 Student state SHA256 == G2_tau4 Ep160 Student SHA256。
+2) Ep160 EMA state SHA256 == G2_tau4 Ep160 EMA SHA256。
+3) FC-only 与 KL-only 的 Ep160 Student / EMA SHA256 彼此完全相同。
+4) Ep101–160 sample_order_sha256 与 G2_tau4 完全匹配。
+5) Ep161–200 sample_order_sha256 与 G2_tau4 完全匹配，且 FC-only 与 KL-only 互相匹配。
+6) 第一次 Ep161 cache lookup 使用 cur=160、prev=155。
+7) Ep161–200 所有 cache lookup 严格因果，uses_oracle_truth=false。
+8) history.jsonl 的 Ep161–200 必须存在：
+   v22_support_scope
+   v22_fc_rel_support_mean
+   v22_cons_rel_support_mean
+   v22_fc_gate_mean
+   v22_cons_gate_mean
+9) FC-only 每个有效 Epoch 的 cons_rel_support_mean 必须为 1.0；
+   KL-only 每个有效 Epoch 的 fc_rel_support_mean 必须为 1.0。
+10) v2_source_dirty=false，训练实际 Git HEAD 必须是 R3 分支已提交 HEAD。
+
+若 Ep160 状态 SHA 或 sample order 不匹配，判定该组 invalid；
+不要继续拿它与 G1/G2 做因果比较。
+
+============================================================
+6. 第三阶段：分别 finalize 官方 TEST（每组仅一次）
+============================================================
+
+训练结束后，对两个 output 分别执行 finalize_saved。
+不要重新训练，不要使用 --resume-checkpoint，不要重复打开 TEST。
+
+FC-only:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 44 --epochs 200 --output "$OUT_ROOT\FC_ONLY_SEED44" --finalize-saved --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope fc_only
+
+KL-only:
+  python -m BCL_LTN.train_ntc_bcl_v2 --regime cifar100n_real --seed 44 --epochs 200 --output "$OUT_ROOT\KL_ONLY_SEED44" --finalize-saved --v22-stabilized --v22-gate-reliability-mode r2 --v22-support-tau 4.0 --v22-support-floor 0.25 --v22-support-scope kl_only
+
+finalize_saved 必须：
+- 接受从 Ep101 开始的连续 history suffix，并验证 checkpoint resumed_from_epoch=100。
+- official_test_opens=1。
+- 不重新打开 truth（truth_opens=0）。
+- 输出 final_test_metrics.json 和最终 run_summary。
+- 报告明确记录 continuation window Ep101–200 与 support_scope。
+
+============================================================
+7. 第四阶段：独立审计与 2×2 因子分解
+============================================================
+
+创建独立审计脚本：
+  BCL_LTN/audit_v23_r3_dual_path_ablation.py
+
+输出目录：
+  BCL_LTN/outputs/V23_R3_DUAL_PATH_ABLATION_SEED44_20261203/
+
+至少生成：
+- V23_R3_DUAL_PATH_ABLATION_REPORT.md
+- V23_R3_DUAL_PATH_ABLATION_AUDIT.json
+- v23_r3_factorial_effects.csv
+- v23_r3_per_class_comparison.csv
+- v23_r3_epoch_path_telemetry.csv
+- CODEX_V23_R3_DUAL_PATH_ABLATION_SEED44.txt（本指令原文副本或运行摘要）
+
+审计输入：
+- 现有 G1_R1 Seed44 结果
+- 现有 G2_tau4 Seed44 结果
+- 本轮 FC-only Seed44
+- 本轮 KL-only Seed44
+
+必须按实际文件 schema 读取，不得假设字段路径。先核验 run_summary、final_test_metrics、
+history.jsonl、train_diagnostics、online_em_truth_audit 和 leakage audit 的 SHA / 元数据。
+
+指标至少包括：
+A) Student 与 EMA Teacher 双视角：
+   - TEST Overall / Many / Medium / Few
+   - TEST 0%-accuracy class IDs
+   - TRAIN Clean All / Few / Few(clean_kept<=5) / Few(clean_kept>5)
+   - Mem obsFew
+   - NoisyRec Macro / Few / Micro
+B) 支撑分层：
+   - Few anchor < 2.5
+   - Few 2.5 <= anchor < 4.0
+   - Few anchor >= 4.0
+   - Medium anchor < 2.5
+   - Medium 2.5 <= anchor < 4.0
+   - Medium anchor >= 4.0
+C) 类别个案：
+   - class 89 / 85 / 96 / 55 / 86
+   - TEST Student / EMA
+   - Mem_obs
+   - NoisyRec
+   - EMA classifier ||W_c||
+D) Ep161–200 路径遥测：
+   - FC-only: fc_rel_support <= 1；cons_rel_support 恒等于 1
+   - KL-only: fc_rel_support 恒等于 1；cons_rel_support <= 1
+   - fc_gate_mean、cons_gate_mean、beta_mean、loss_cons
+   - Student 与 EMA NoisyRec 指标分开汇报
+
+2×2 因子分解，逐项对 Student 与 EMA 指标分别计算：
+令：
+  Y00 = G1_R1
+  Y10 = FC-only
+  Y01 = KL-only
+  Y11 = G2_tau4
+
+FC support 主效应：
+  Effect_FC = ((Y10 + Y11) - (Y00 + Y01)) / 2
+
+KL support 主效应：
+  Effect_KL = ((Y01 + Y11) - (Y00 + Y10)) / 2
+
+交互效应：
+  Interaction_FC_KL = Y11 - Y10 - Y01 + Y00
+
+注意：
+- 指标单位保持原始单位（百分比用 pp）。
+- 不能只看 Overall；重点分析 Few、Medium、NoisyRec Few、Clean Few<=5。
+- 同时报告 Student 和 EMA，不能用 Student 的 NoisyRec 代替 EMA。
+- 对比基线必须确认同为 Seed44、同一数据 manifest、同一初始化、全 200 Epoch 样本顺序一致。
+- 不把离线 Δq 改善当作实际模型收益证据。
+- 不把 class 86 单个类别现象直接写成因果结论。
+
+============================================================
+8. 结果裁决
+============================================================
+
+这组实验不是找一个 Overall 最高的组，而是定位 support scaling 的作用路径。
+
+重点回答：
+1) FC-only 是否保留 G2 的极弱尾类保护，同时避免 G2 的 NoisyRec Few 损失？
+2) KL-only 是否改善 G1/G2 之间的 EMA Teacher 纠错差异？
+3) Medium 退化主要由 FC 路径还是 KL 路径引起？
+4) 两条路径是否存在明显非线性交互？
+5) Student 与 EMA Teacher 是否出现不同的路径主效应？
+6) class 89 / 85 / 96 的恢复是否来自 FC 路径，class 86 的 NoisyRec 差异是否与 KL 路径相关？
+
+只有在两条独立路径的效应和交互都能被解释时，才提出下一步机制改进。
+本轮不自动启动 A1–A3，不做新阈值搜索，不增加新组件。
+
+最终报告必须区分：
+- 工程有效性（tests / smoke / hashes / sample order / leakage）
+- 机制有效性（FC / KL 主效应与交互）
+- 任务性能（Student / EMA 官方 TEST）
+- 研究结论（哪些假设被支持、哪些被否定）
+
+任何一项关键配对或因果检查失败，该组只能标记 INVALID，不能用其性能数字做方法结论。
