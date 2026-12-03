@@ -32,6 +32,7 @@ import pickle
 import random
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from contextlib import contextmanager
@@ -2987,6 +2988,26 @@ def _validate_history_epoch_window(
     return first_epoch
 
 
+def _atomic_replace_run_summary_json(path: Path, value: Dict[str, object]) -> None:
+    """Atomically write and validate final run_summary.json, replacing any pre-finalize copy."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(raw_tmp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(value, stream, indent=2, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        parsed = json.loads(tmp_path.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict):
+            raise RuntimeError(f"Expected JSON object in temporary summary file: {tmp_path}")
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+
 def finalize_saved_run(args: argparse.Namespace) -> None:
     """Evaluate official TEST once for an already completed training directory."""
     if not args.output.is_dir():
@@ -3060,7 +3081,7 @@ def finalize_saved_run(args: argparse.Namespace) -> None:
         "official_test_opens": test_gate.opens,
         "truth_opens": int(saved_prov.get("truth_opens", 0)),
     }
-    json_dump(
+    _atomic_replace_run_summary_json(
         args.output / "run_summary.json",
         {
             "regime": args.regime,

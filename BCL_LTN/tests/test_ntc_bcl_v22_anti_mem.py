@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -733,3 +734,102 @@ def test_v23_r3_nondefault_scope_requires_active_post_milestone_mode(tmp_path: P
             gate_reliability_mode="r2",
             support_scope="fc_only",
         )
+
+
+def test_finalize_atomic_run_summary_replace_preserves_json_dump_exclusivity(tmp_path: Path, monkeypatch):
+    from BCL_LTN.train_noisy_bcl import json_dump
+
+    run_dir = tmp_path / "skip_test_run"
+    (run_dir / "train_diagnostics").mkdir(parents=True)
+    summary_path = run_dir / "run_summary.json"
+    pre_finalize = {"official_test_opens": 0, "test_summary": None, "epochs_completed": 200}
+    json_dump(summary_path, pre_finalize)
+
+    # Generic json_dump must retain exclusive fail-if-exists behavior.
+    with pytest.raises(FileExistsError):
+        json_dump(summary_path, {"official_test_opens": 1})
+
+    # Atomic helper safely updates existing run_summary.json without temp leftovers.
+    train_mod._atomic_replace_run_summary_json(
+        summary_path,
+        {"official_test_opens": 1, "test_summary": {"ema_teacher": {"metrics": {"Overall": 42.0}}}},
+    )
+    updated = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert updated["official_test_opens"] == 1
+    assert updated["test_summary"]["ema_teacher"]["metrics"]["Overall"] == pytest.approx(42.0)
+    assert list(run_dir.glob("*.tmp")) == []
+
+    # End-to-end finalize_saved_run test with mocked evaluation (no TEST/truth disk open).
+    (run_dir / "history.jsonl").write_text(
+        "\n".join(json.dumps({"epoch": ep, "epoch_seconds": 1.0}) for ep in range(101, 201)) + "\n",
+        encoding="utf-8",
+    )
+    (run_dir / "train_diagnostics.csv").write_text("epoch\n200\n", encoding="utf-8")
+    (run_dir / "online_em_truth_audit.json").write_text(
+        json.dumps({"rows": [{"realized_noise_rate": 0.36}]}), encoding="utf-8"
+    )
+    (run_dir / "train_diagnostics" / "epoch_200.json").write_text(
+        json.dumps({"epoch": 200}), encoding="utf-8"
+    )
+    ckpt_path = run_dir / "checkpoints" / "epoch_200.pth"
+    ckpt_path.parent.mkdir(parents=True)
+    ckpt_path.write_bytes(b"mock-ckpt")
+    (run_dir / "train_predictions_frozen.json").write_text(
+        json.dumps({
+            "predictions": [{
+                "epoch": 200,
+                "path": str(ckpt_path),
+                "sha256": "abc",
+                "model_state_sha256": "m200",
+                "ema_state_sha256": "e200",
+            }]
+        }),
+        encoding="utf-8",
+    )
+
+    class _FakeTestAudit:
+        def __init__(self, _root):
+            self.opens = 0
+
+    monkeypatch.setattr(train_mod, "OfficialTestAudit", _FakeTestAudit)
+    monkeypatch.setattr(train_mod, "checked_file", lambda _p, _s: None)
+    monkeypatch.setattr(
+        train_mod,
+        "safe_torch_load",
+        lambda _p, _d: {
+            "seed": 42,
+            "provenance": {
+                "seed": 42,
+                "resumed_from_epoch": 100,
+                "method_mode": "v23_r1_gate_reliability",
+                "truth_opens": 7,
+            },
+        },
+    )
+    monkeypatch.setattr(train_mod, "build_cifar_transforms", lambda: (None, None, None))
+    monkeypatch.setattr(train_mod, "write_v2_report", lambda *a, **k: None)
+
+    def _fake_eval(out_dir, _tf, _root, _ckpt, _dev, gate):
+        gate.opens = 1
+        summary = {"official_test_opens": 1, "ema_teacher": {"metrics": {"Overall": 42.5}}}
+        json_dump(out_dir / "final_test_metrics.json", summary)
+        return summary
+
+    monkeypatch.setattr(train_mod, "evaluate_final_test_once", _fake_eval)
+
+    args = train_mod.parse_args(
+        [
+            "--regime", "cifar100n_real",
+            "--seed", "42",
+            "--epochs", "200",
+            "--output", str(run_dir),
+            "--finalize-saved",
+            "--device", "cpu",
+        ]
+    )
+    train_mod.finalize_saved_run(args)
+    final_rs = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert final_rs["official_test_opens"] == 1
+    assert final_rs["finalized_from_saved_checkpoint"] is True
+    assert final_rs["test_summary"]["ema_teacher"]["metrics"]["Overall"] == pytest.approx(42.5)
+    assert final_rs["provenance"]["resumed_from_epoch"] == 100
