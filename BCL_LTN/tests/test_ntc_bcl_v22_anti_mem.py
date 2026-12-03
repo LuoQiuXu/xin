@@ -717,3 +717,19 @@ def test_resume_finalizer_accepts_only_full_or_contiguous_epoch_suffixes():
         )
     with pytest.raises(RuntimeError, match="contiguous epoch suffix"):
         train_mod._validate_history_epoch_window([{"epoch": 161}], 200)
+
+
+def test_v23_r3_nondefault_scope_requires_active_post_milestone_mode(tmp_path: Path):
+    with pytest.raises(ValueError, match="requires an active post-milestone mode"):
+        train_mod.parse_args(
+            [
+                "--regime", "cifar100n_real", "--output", str(tmp_path / "inactive"),
+                "--v22-gate-reliability-mode", "r2", "--v22-support-scope", "fc_only",
+            ]
+        )
+    with pytest.raises(ValueError, match="requires mode='reconciled_cons'"):
+        PostMilestoneAntiMemConfig(
+            mode="off",
+            gate_reliability_mode="r2",
+            support_scope="fc_only",
+        )
