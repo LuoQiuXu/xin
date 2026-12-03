@@ -1,0 +1,3 @@
+[SMOKE v2:warmup_instance] LC=7.2489 BCL=6.7908 calls={'backbone': 1, 'sample_mlp': 1, 'prototype_mlp': 0, 'optimizer': 1}
+[SMOKE v2:semantic_active] LC=7.3333 BCL=1.5606 calls={'backbone': 1, 'sample_mlp': 1, 'prototype_mlp': 1, 'optimizer': 1}
+[SMOKE v22:active(reconciled_cons)] LC=4.2546 Cons=6.4083 BCL=1.4702 beta=0.565 support_scope=both ema_alpha=0.9960
