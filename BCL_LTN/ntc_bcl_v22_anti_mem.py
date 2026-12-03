@@ -95,6 +95,10 @@ class PostMilestoneAntiMemConfig:
             raise ValueError(
                 "support_scope other than 'both' requires gate_reliability_mode='r2'"
             )
+        if self.support_scope != "both" and self.mode != "reconciled_cons":
+            raise ValueError(
+                "support_scope other than 'both' requires mode='reconciled_cons'"
+            )
         if int(self.start_epoch) < 1:
             raise ValueError(f"post_milestone_start_epoch must be >= 1, got {self.start_epoch}")
         decay = float(self.post_freeze_ema_decay)
