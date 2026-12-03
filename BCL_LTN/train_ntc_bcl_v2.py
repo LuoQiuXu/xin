@@ -2492,6 +2492,13 @@ def train_v2(args: argparse.Namespace) -> None:
             if use_v22_this_epoch:
                 assert v22_cache is not None
                 if not v22_cache.is_initialized:
+                    if v22_cfg.gate_reliability_mode != "off":
+                        raise RuntimeError(
+                            "R1/R2 post-milestone gating requires a pre-activation causal "
+                            "probability-cache history; resume early enough to rebuild at least "
+                            "two strictly past EM snapshots (for the Seed 44 R3 protocol, resume "
+                            "from the frozen Ep100 checkpoint and replay Ep101-160)."
+                        )
                     init_probs, _ = evaluate_deterministic_train_probabilities(
                         ema_teacher.model, dataset, device
                     )
