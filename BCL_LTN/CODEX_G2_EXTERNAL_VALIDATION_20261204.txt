@@ -349,11 +349,11 @@ best_acc. For this project, do NOT open TEST during training and do NOT select
 a checkpoint by TEST accuracy.
 - Do not instantiate/read the TEST loader before the end of training.
 - Remove/disable all per-epoch test() calls and best-TEST selection.
-- Keep the training updates unchanged.
+- Do not change training updates beyond the two explicitly enumerated paper-alignment corrections (MIDL target and GMM confidence alignment). Those two corrections intentionally change the affected gradients/sample weights and must be disclosed.
 - After epoch 100, instantiate the official balanced TEST loader once and
   evaluate the final-epoch model using the official test-time aggregation.
 - Record official TEST opens = 1.
-- Clearly label the result as "DaSC final-epoch, test-once reproduction".
+- Clearly label the result as "DaSC final-epoch, test-once, paper-aligned corrected reproduction".
 - Report the paper's published DaSC number separately as a literature reference;
   do not claim exact paper-number reproduction if checkpoint-selection
   protocols differ.

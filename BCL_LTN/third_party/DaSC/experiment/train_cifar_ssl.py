@@ -473,7 +473,7 @@ def test(epoch,net1,net2):
     test_log.flush()
     test_cls_log.write('Epoch:%d  Acc_cls:%s  Acc_category:%s\n'%(epoch, acc_cls, acc_category))
     test_cls_log.flush()
-    return {'overall_macro': float(acc_category[0]), 'many_macro': float(acc_category[1]), 'medium_macro': float(acc_category[2]), 'few_macro': float(acc_category[3]), 'per_class_accuracy': [float(x) for x in acc_cls], 'overall_micro_conv_head': float(acc), 'test_open_count': int(getattr(loader, 'test_open_count', 1)), 'test_source_sha256': getattr(loader, 'test_source_sha256', None)}
+    return {'overall_macro': float(acc_category[0]), 'many_macro': float(acc_category[1]), 'medium_macro': float(acc_category[2]), 'few_macro': float(acc_category[3]), 'per_class_accuracy': [float(x) for x in acc_cls], 'overall_micro_four_logits': float(acc_avg), 'overall_micro_conv_head': float(acc), 'test_open_count': int(getattr(loader, 'test_open_count', 1)), 'test_source_sha256': getattr(loader, 'test_source_sha256', None)}
 
 
 def linear_rampup(current, warm_up, rampup_length=16):
