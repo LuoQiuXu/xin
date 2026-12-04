@@ -1,0 +1,44 @@
+{
+  "upstream_repository": "JaesoonBaik1213/DaSC",
+  "upstream_commit": "1937cede167940b45d4468ebfb7ecc95a33f3843",
+  "license": "MIT",
+  "source_file_git_blob_sha1": {
+    "README.md": "972ebd68c144da5b920943f974bb6a58657dc869",
+    "LICENSE": "214fad26a27b175e3dc5985e8103bbbb71cdb125",
+    "cifar10.sh": "2557d98da3b37d216eaa5e885e49a01963a4fa9f",
+    "settings/configs.py": "c7e51331dbd060bf2b728898785f3ef074bca23d",
+    "settings/config.json": "a080db27200ec8cb043e5abbedbdbbd90aee0ad0",
+    "datas/data_utils.py": "c1f6690595243edcd207dae58e8305dd8ad456f1",
+    "datas/data_utils_N.py": "8a3acd30f61719bc025e0c68c3cef1afeb3d2999",
+    "datas/randaugment.py": "e6d10c19fa3432dedc05613ab029b65929c5f1f5",
+    "experiment/train_cifar_ssl.py": "23915f4d1b340dc33e8cef8da7123d1636ade09e",
+    "experiment/train_cifar_ssl_acceleration.py": "3c7946233da3e08cb1c00d7032b115ee1522f492",
+    "models/PreResNet.py": "65a34f560cc14e2ebaaf1c4767d771bb39990cb5",
+    "models/metric.py": "6cb4e4cf84a27513fd2528c7ff0326da72cb15e2",
+    "randaugment.py": "e6d10c19fa3432dedc05613ab029b65929c5f1f5",
+    "utils/__init__.py": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "utils/eval.py": "4bf5b637b2aebd2ca62e12a725f756ff4f1b2fd7",
+    "utils/util.py": "612e299ef0486eb2f792b626dd018314b47e6ffb",
+    "validates/validation.py": "548697bbc72b3e6ce98332e93d40c9ba8b1b8098"
+  },
+  "local_patch_files": [
+    "settings/configs.py",
+    "datas/data_utils.py",
+    "experiment/train_cifar_ssl.py",
+    "datas/fixed_cifar100n.py",
+    "dasc_paper_alignment.py"
+  ],
+  "patches": [
+    "MIDL positive target is fixed to column 0 for every query",
+    "GMM confidence probabilities are gathered by the selected original sample positions",
+    "clean labels are not stored in or returned from training Dataset instances",
+    "fixed CIFAR-100N adapter consumes the exact locked 10,847-example subset and observed labels",
+    "the 100-epoch budget is exactly zero-based epochs 0 through 99",
+    "the official TEST pickle is read once after training is sealed; no TEST checkpoint selection"
+  ],
+  "excluded_upstream_artifacts": [
+    "overview.png",
+    "overview_DASC.pdf"
+  ],
+  "note": "Vendored source files are based on the pinned upstream commit. Newline normalization may change Git blob SHA-1 for text files; the upstream blob IDs above identify the exact originals."
+}

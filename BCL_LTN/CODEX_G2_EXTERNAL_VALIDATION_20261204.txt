@@ -33,16 +33,19 @@ Do NOT turn this into another open-ended mechanism audit.
 Repository: LuoQiuXu/xin
 
 Work ONLY on:
-research/ntc-bcl-g2-external-validation-20261204
+research/ntc-bcl-dasc-paper-aligned-20261204
 
 Parent branch:
-research/ntc-bcl-v23-g1-g2-multiseed-confirmation-20261203
+research/ntc-bcl-g2-external-validation-20261204
 
 Parent commit at branch creation:
-0bed1bfbdf3092b755a87d4d2160fff274452709
+c1a5fd8870382e43ede6ad1c9a39e48b9b231ca6
 
 Create/use a dedicated worktree, for example:
-.worktrees/ntc_bcl_g2_external_validation
+.worktrees/ntc_bcl_dasc_paper_aligned
+
+For the detailed Phase-B DaSC patch, smoke, and formal-run instructions, also
+follow BCL_LTN/CODEX_DASC_PAPER_ALIGNMENT_20261204.txt.
 
 Before editing:
 - git status --short
@@ -269,9 +272,10 @@ https://github.com/JaesoonBaik1213/DaSC
 Pin upstream commit:
 1937cede167940b45d4468ebfb7ecc95a33f3843
 
-The official repository is MIT licensed. Vendor the required upstream source
-under BCL_LTN/third_party/DaSC/ and preserve its LICENSE and upstream commit
-metadata. Do not commit dataset files or generated training outputs.
+The official MIT-licensed source is already vendored under
+BCL_LTN/third_party/DaSC/ from the pinned commit. Preserve LICENSE,
+UPSTREAM.md, and UPSTREAM_SOURCE_MANIFEST.json. Do not re-clone a moving
+upstream branch or replace the pinned source snapshot.
 
 Read the upstream README, configs.py, data_utils.py,
 train_cifar_ssl.py, PreResNet.py, and validation/test implementation first.
@@ -320,14 +324,24 @@ Paper-faithful DaSC training configuration for CIFAR:
 - preserve the official two-network training design and test-time classifier
   aggregation. Do not replace it with BCL or a single network.
 
-Only allowed DaSC changes:
-- dataset adapter to consume the fixed CIFAR-100N-LT subset and labels;
+Only allowed DaSC changes (all must be listed in the final patch report):
+- fixed-subset adapter for the locked CIFAR-100N-LT indices and observed labels;
 - local path/config arguments for the user's Windows environment;
 - minimal PyTorch 2.x / torchvision compatibility fixes;
-- disabling per-epoch TEST evaluation so TEST is opened exactly once at the
-  end (see next section);
-- metric collection for per-class and Many/Medium/Few final accuracy.
-Do not rewrite DaSC's algorithm or tune its hyperparameters.
+- **MIDL paper-alignment correction**: the positive key is column 0, so every
+  query target must be 0 (replace the upstream row-index target arange(B));
+- **GMM confidence alignment correction**: gather full-subset probabilities
+  with the same selected original positions used for labeled images;
+- remove clean labels from all training Dataset return tuples and DaCC
+  sample-selection batches; clean labels may only verify the fixed LT count
+  vector and define final offline class-group metadata;
+- use exactly 100 zero-based epoch iterations (0..99), not 101;
+- defer TEST loader construction until training is sealed and open the official
+  TEST pickle exactly once for final-epoch evaluation;
+- metric collection for per-class and clean-defined Many/Medium/Few final
+  macro accuracy.
+Do not add any other loss, gate, estimator, threshold, schedule, or architecture
+change. Do not tune hyperparameters.
 
 Important TEST protocol:
 The official DaSC train_cifar_ssl.py calls test() every epoch and tracks
@@ -479,21 +493,34 @@ G2_CIFAR10N_LT_IF100_3SEED_REPORT.md
 7. TESTS, REPORTING, AND COMPLETION CRITERIA
 ============================================================
 
-Before any formal GPU run:
-- run all existing relevant tests;
-- add and run seed-parameterization tests;
-- run BCL seed43/44 smoke;
-- run DaSC two-network smoke;
-- run CIFAR-10N data/model/loss/gate tests and two one-step GPU smokes;
-- verify no source modifications under BCL_AUDIT/;
-- verify G2 method modules remain unchanged;
-- verify clean git state and source hashes.
+PHASE-SCOPED PRE-FLIGHT — DO NOT CREATE A CROSS-PHASE BLOCKER:
 
-Formal runs must be sequential:
+Shared checks:
+- verify the task branch and clean worktree;
+- verify BCL_AUDIT/ has no changes and all frozen G2/V23 modules remain
+  byte-identical;
+- run the shared BCL_LTN unit tests relevant to the phase being started;
+- use one GPU run at a time; never train concurrently.
+
+Phase A may start as soon as its own seed-parameterization tests, initial-state
+hash checks, and seed43/44 FP32 GPU smokes pass. It does NOT depend on DaSC.
+
+Phase B may start as soon as its own vendored-source audit, paper-alignment
+unit tests, fixed-data adapter checks, clean-label isolation checks, and
+one-batch two-network GPU smoke pass. If any DaSC-only check fails, mark Phase B
+BLOCKED and continue with Phase C; do not block or roll back Phase A/C.
+
+Phase C may start as soon as its own CIFAR-10N data/model/loss/gate tests and
+Original-BCL/G2 one-step FP32 GPU smokes pass. It does NOT depend on DaSC.
+
+Formal GPU execution remains sequential, in this order when each phase is
+ready:
 1. Original BCL seed43;
 2. Original BCL seed44;
-3. DaSC seeds42,43,44;
-4. CIFAR-10N-LT paired runs, only after all Phase-C gates pass.
+3. DaSC seeds42,43,44 (only if Phase B gate passed; otherwise skip Phase B);
+4. CIFAR-10N-LT paired runs (only if Phase C gate passed).
+A failure or OOM in one phase stops that phase only. Report the exact blocker,
+then continue the next independent phase when its own gate passes.
 
 For each 3-seed method comparison:
 - mean ± sample standard deviation (ddof=1);
