@@ -1,0 +1,543 @@
+CODEX TASK — NTC-BCL G2 EXTERNAL VALIDATION
+Original-BCL paired seeds + official DaSC + CIFAR-10N-LT transfer
+Date: 2026-12-04
+
+============================================================
+0. PURPOSE AND DECISION
+============================================================
+
+This is a validation task, NOT a new method-development task.
+
+Three deliverables:
+A. Complete the missing original-BCL CIFAR-100N Real paired baselines for
+   seeds 43 and 44. Seed 42 already exists and MUST NOT be rerun.
+B. Reproduce the official DaSC method on the exact same CIFAR-100N-LT
+   training subset and human noisy labels used by G2.
+C. Validate whether the frozen G2 method retains its Few-class benefit on
+   a second real-human-noise long-tailed dataset: CIFAR-10N-LT (IF=100),
+   using the official CIFAR-10N worse_label annotations.
+
+The goal is to establish:
+- whether G2 improves over original BCL consistently across paired seeds;
+- where G2 stands against a published dedicated noisy-long-tail method;
+- whether the Few improvement transfers to a second human-annotated dataset.
+
+Do NOT invent a new gate, loss, estimator, threshold, or training schedule.
+Do NOT tune hyperparameters against TEST.
+Do NOT turn this into another open-ended mechanism audit.
+
+============================================================
+1. REPOSITORY, BRANCH, AND STRICT ISOLATION
+============================================================
+
+Repository: LuoQiuXu/xin
+
+Work ONLY on:
+research/ntc-bcl-g2-external-validation-20261204
+
+Parent branch:
+research/ntc-bcl-v23-g1-g2-multiseed-confirmation-20261203
+
+Parent commit at branch creation:
+0bed1bfbdf3092b755a87d4d2160fff274452709
+
+Create/use a dedicated worktree, for example:
+.worktrees/ntc_bcl_g2_external_validation
+
+Before editing:
+- git status --short
+- git branch --show-current
+- git rev-parse HEAD
+- git log -1 --oneline
+
+Confirm the current branch is exactly the task branch and its parent is the
+G2 multi-seed confirmation branch. Preserve all unrelated local changes.
+
+NON-NEGOTIABLE:
+1. BCL_AUDIT/ is strictly read-only. Never edit, format, regenerate, move,
+   or write any file under BCL_AUDIT/.
+2. Existing G2/V23 training and method files are frozen for CIFAR-100N:
+   - BCL_LTN/train_ntc_bcl_v2.py
+   - BCL_LTN/ntc_bcl_v2_losses.py
+   - BCL_LTN/noise_transition_estimator.py
+   - BCL_LTN/ntc_bcl_v21_calibration.py
+   - BCL_LTN/ntc_bcl_v21_a3_soft.py
+   - BCL_LTN/ntc_bcl_v22_anti_mem.py
+   - BCL_LTN/mg_dtdd_detector.py
+   - BCL_LTN/ntc_bcl_v21_lsrg.py
+   Do not change their algorithmic behavior or the G2 hyperparameters.
+3. Existing G2 output folders and their metrics/checkpoints are immutable.
+   Do not retrain G2 on CIFAR-100N and do not reopen its official TEST.
+4. Do not modify main or merge this branch.
+5. New code/tests/reports stay under BCL_LTN/.
+6. Do not commit datasets, .pt/.npy/.npz arrays, checkpoints, logs,
+   TensorBoard events, or generated predictions.
+7. Do not run multiple formal trainings concurrently on the GPU.
+8. Do not silently change batch size, precision, backbone, or epoch count
+   after an OOM. Stop and report the failure.
+
+============================================================
+2. LOCKED CIFAR-100N REAL DATA IDENTITY AND EXISTING G2
+============================================================
+
+Existing data:
+- Dataset: CIFAR-100N human noisy labels, long-tailed CIFAR-100 IF=100.
+- Fixed TRAIN subset: 10,847 images.
+- Fixed index file:
+  BCL_AUDIT/outputs/data_audit_recheck_20261122_01/
+  cifar100lt_if100_train_indices_seed0.npy
+- indices file SHA256:
+  be73a9441289dbadec4190c8c30a1bfc551434f17b33f6dc0ceea7fb77340ac7
+- observed noisy-label SHA256:
+  a19cd32002d581a832ca314e2b7d0561a9e7e71cc8c6cad68141c81e45cb7d5c
+- realized human-label noise rate on this fixed subset:
+  0.359731 (3,902 / 10,847)
+- CIFAR-100 TRAIN pickle SHA256:
+  735e79b04f092ca3d2e6d07f368c0a7d70d48c48d28865950cc24454cf45129b
+- CIFAR-100 meta SHA256:
+  a5d4786345c961390f865e93b434dbd5c6904ce880667e0cb888c97d449f28b9
+
+Reuse the existing regime files under:
+BCL_LTN/outputs/ntc_bcl_v2_stage1_data_20261126/
+Do not regenerate CIFAR-100N noisy labels or the fixed CIFAR-100-LT indices.
+
+Clean-defined CIFAR-100-LT groups are already fixed:
+- Many: 35 classes, clean count > 100
+- Medium: 35 classes, clean count 20..100 inclusive
+- Few: 30 classes, clean count < 20
+
+Use the existing official G2 metrics only:
+- G2 seed 42:
+  BCL_LTN/outputs/V23_G1_G2_MULTISEED_CONFIRMATION_20261203/G2_R2_SEED42/
+- G2 seed 43:
+  BCL_LTN/outputs/V23_G1_G2_MULTISEED_CONFIRMATION_20261203/G2_R2_SEED43/
+- G2 seed 44:
+  BCL_LTN/outputs/V23_PHASE2_SEED44_20261202/
+  G2_v23_r2_cifar100n_real_seed44/
+
+Reference report:
+BCL_LTN/outputs/V23_G1_G2_MULTISEED_CONFIRMATION_20261203/
+V23_G1_G2_MULTISEED_CONFIRMATION_REPORT.md
+
+G2 initial model-state SHA256 values (paired seed identity):
+- seed 42: 11c52fe9e2b082b0c36ef025f19ae2d963dbc19c456e0d5aa17aac14fffdf440
+- seed 43: e0331cf2eb7aefbe71f69258d252995f4fab6d880e63c95b841c56a6d47546c6
+- seed 44: 5571242b5af0162a235f65e0a28bb7a415173a72ea3963cc2cd2df1c5a95164f
+
+Important evaluation convention:
+- Original BCL has one Student model, no EMA.
+- The PRIMARY comparison is therefore Original-BCL Student vs G2 Student.
+- G2 EMA results may be reported as a secondary reference, but must not be
+  compared to original BCL as if they were the same evaluator.
+- Do not compare original BCL with G2 EMA only.
+
+============================================================
+3. PHASE A — ORIGINAL BCL SEED 43 AND 44
+============================================================
+
+Existing original-BCL seed 42 baseline (DO NOT RERUN):
+BCL_LTN/outputs/BCL_cifar100n_real_seed42_20261127/
+BCL_cifar100n_real_seed42/
+
+Its official TEST Student metrics:
+- Overall 39.73
+- Many 50.23
+- Medium 41.14
+- Few 25.83
+
+Its initial model-state SHA256 is:
+11c52fe9e2b082b0c36ef025f19ae2d963dbc19c456e0d5aa17aac14fffdf440
+
+Current issue:
+BCL_LTN/train_noisy_bcl.py hardcodes seed 42 in multiple locations.
+Add a backward-compatible --seed argument (default 42), allowing only
+42, 43, 44 for this task.
+
+Replace runtime hardcoded seed uses with args.seed where appropriate:
+- global set_seed before model initialization;
+- model initialization and initial-state file metadata;
+- expected seed passed to load_initial_model_state;
+- DataLoader generator seed;
+- smoke epoch seed;
+- epoch_seed_for(seed, epoch_index);
+- checkpoint seed metadata;
+- environment and training-summary seed fields;
+- run directory / init filename must be seed-specific.
+
+Do NOT change:
+- BCLCIFARModel architecture or initialization code;
+- BCL three-view forward path;
+- LC or BCL loss implementation;
+- objective 2.0 * LC + 0.6 * BCL;
+- observed noisy-label prior;
+- batch size 256;
+- FP32, AMP off, TF32 off;
+- 200 epochs;
+- SGD LR=0.15, momentum=0.9, weight_decay=5e-4;
+- 5-epoch warmup and LR drops after epochs 160 and 180;
+- existing deterministic epoch seed helper;
+- checkpoint diagnostic epochs;
+- official TEST isolation.
+
+The default --seed 42 code path must remain behaviorally identical to the
+historical seed-42 implementation. Add tests proving:
+1. seed 42 still generates the historical initial-state hash above;
+2. seed 43 generates the G2 seed-43 initial-state hash above;
+3. seed 44 generates the G2 seed-44 initial-state hash above;
+4. epoch seed and DataLoader generator receive the selected seed;
+5. seed-42 default parsing remains backward-compatible.
+
+The initial-state hash check is mandatory before any formal training.
+Do not use a G2 checkpoint as an original-BCL initialization. Generate the
+original BCL initial state with the same BCLCIFARModel constructor and seed,
+then assert the state hash equals the corresponding G2 initial-state hash.
+
+Smoke:
+- Run one genuine FP32 GPU optimizer step for seed 43 and seed 44 separately.
+- Each smoke must use the exact CIFAR-100N real regime and the fixed subset.
+- Save separate smoke receipts and validate that formal training consumes
+  the matching seed's receipt.
+- No official TEST open during smoke.
+
+Formal runs (sequential):
+seed 43:
+  python -B -m BCL_LTN.train_noisy_bcl
+    --data-root "D:\xiangmuxunlian\xin\H2T\data\cifar100"
+    --indices-file "D:\xiangmuxunlian\xin\BCL_AUDIT\outputs\data_audit_recheck_20261122_01\cifar100lt_if100_train_indices_seed0.npy"
+    --stage1-data-root "BCL_LTN\outputs\ntc_bcl_v2_stage1_data_20261126"
+    --regime cifar100n_real
+    --seed 43
+    --output-root "BCL_LTN\outputs\G2_EXTERNAL_VALIDATION_20261204\original_bcl_seed43"
+    --smoke-report "BCL_LTN\outputs\G2_EXTERNAL_VALIDATION_20261204\smoke_bcl_seed43\smoke_receipt.json"
+
+seed 44: same command, with --seed 44 and seed-44 output/smoke paths.
+
+If the CLI currently uses a different accepted spelling, preserve the actual
+parser contract and update this task's run README accordingly. Do not launch
+the formal runs until the smoke and initial-state hash checks pass.
+
+Each formal baseline run must record:
+- 200 completed epochs and exactly 8,600 optimizer updates;
+- seed-specific initial model-state SHA256;
+- fixed indices and noisy-label SHA256;
+- source-code SHA256 and clean git state;
+- FP32, AMP=false, TF32=false, batch_size=256;
+- TRAIN diagnostics at epochs 40,100,160,180,200;
+- official TEST opens exactly once, after all training diagnostics;
+- Student raw-logit Overall/Many/Medium/Few and per-class accuracy.
+
+Do not rerun original BCL seed 42.
+
+============================================================
+4. PHASE A2 — PAIRED THREE-SEED AUDIT (NO NEW TRAINING)
+============================================================
+
+Add:
+BCL_LTN/audit_g2_original_bcl_paired_3seed.py
+and unit tests.
+
+Read only the saved JSON/CSV artifacts:
+- original BCL seed 42 existing output;
+- newly completed original BCL seeds 43 and 44;
+- existing G2 Student and EMA final_test_metrics.json files.
+
+Do not load checkpoints and do not open CIFAR TEST.
+
+Report:
+- per-seed Original BCL Student vs G2 Student:
+  Overall, Many, Medium, Few, and per-class accuracy;
+- mean ± sample std (ddof=1) across seeds 42/43/44;
+- per-seed paired deltas and mean paired delta;
+- win count out of 3;
+- zero-accuracy Few classes and Few classes with accuracy <=5%;
+- G2 EMA results in a separate secondary table.
+
+For N=3, do not claim statistical significance and do not run p-value tests.
+Do not use G2 EMA as the primary paired comparison.
+
+Expected report:
+BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/
+G2_VS_ORIGINAL_BCL_CIFAR100N_3SEED_REPORT.md
+
+============================================================
+5. PHASE B — OFFICIAL DaSC REPRODUCTION ON THE SAME CIFAR-100N-LT
+============================================================
+
+Official upstream repository:
+https://github.com/JaesoonBaik1213/DaSC
+
+Pin upstream commit:
+1937cede167940b45d4468ebfb7ecc95a33f3843
+
+The official repository is MIT licensed. Vendor the required upstream source
+under BCL_LTN/third_party/DaSC/ and preserve its LICENSE and upstream commit
+metadata. Do not commit dataset files or generated training outputs.
+
+Read the upstream README, configs.py, data_utils.py,
+train_cifar_ssl.py, PreResNet.py, and validation/test implementation first.
+
+Do NOT run cifar10.sh unchanged:
+- it is a CIFAR-10 synthetic-noise example;
+- its --num_class spelling does not match the parser's --num_classes;
+- the CIFAR-100N human-label file is not bundled in the repository.
+
+Use the exact existing CIFAR-100N-LT subset used by G2:
+- same 10,847 original source indices;
+- same fixed indices SHA256;
+- same observed noisy labels SHA256;
+- same clean balanced CIFAR-100 test set;
+- same Many/Medium/Few class membership for reporting.
+
+Data adapter requirements:
+- Read the existing CIFAR-100 TRAIN images and clean fine labels.
+- Read the existing 10,847 observed labels from the CIFAR-100N real regime.
+- Map labels to source indices exactly; assert the noisy-label SHA256.
+- Feed only images, observed noisy labels, and local sample indices to
+  DaSC training.
+- Clean labels may be used only to verify the predeclared LT subset and to
+  define offline class-group metadata; they must never be fed into training,
+  sample selection, losses, optimizer, pseudo-labeling, or checkpoint choice.
+- Do not call DaSC's random LT resampling routine. The fixed G2 indices are
+  the authoritative subset for this comparison.
+- Verify per-class clean counts and observed noisy-label counts before launch.
+
+Paper-faithful DaSC training configuration for CIFAR:
+- dataset cifar100, num_classes=100;
+- imbalance ratio rho=0.01 (IF=100);
+- PreAct ResNet-18 as in official code;
+- 100 epochs;
+- batch size 64;
+- SGD, LR 0.02, momentum 0.9, weight decay 1e-4;
+- official weak/strong augmentation and RandAugment;
+- official DaCC, temperature scaling, GMM sample selection;
+- official semi-supervised training and co-training;
+- SBCL and MIDL enabled with paper/default values:
+  lambda_SBCL=0.5, tau_s=0.1,
+  lambda_MIDL=0.3, tau_m=0.5,
+  tau_T=0.1, confidence threshold tau_c=0.9;
+- contrastive learning starts after the first 10 epochs;
+- sample detection starts after the first 30 epochs;
+- preserve the official two-network training design and test-time classifier
+  aggregation. Do not replace it with BCL or a single network.
+
+Only allowed DaSC changes:
+- dataset adapter to consume the fixed CIFAR-100N-LT subset and labels;
+- local path/config arguments for the user's Windows environment;
+- minimal PyTorch 2.x / torchvision compatibility fixes;
+- disabling per-epoch TEST evaluation so TEST is opened exactly once at the
+  end (see next section);
+- metric collection for per-class and Many/Medium/Few final accuracy.
+Do not rewrite DaSC's algorithm or tune its hyperparameters.
+
+Important TEST protocol:
+The official DaSC train_cifar_ssl.py calls test() every epoch and tracks
+best_acc. For this project, do NOT open TEST during training and do NOT select
+a checkpoint by TEST accuracy.
+- Do not instantiate/read the TEST loader before the end of training.
+- Remove/disable all per-epoch test() calls and best-TEST selection.
+- Keep the training updates unchanged.
+- After epoch 100, instantiate the official balanced TEST loader once and
+  evaluate the final-epoch model using the official test-time aggregation.
+- Record official TEST opens = 1.
+- Clearly label the result as "DaSC final-epoch, test-once reproduction".
+- Report the paper's published DaSC number separately as a literature reference;
+  do not claim exact paper-number reproduction if checkpoint-selection
+  protocols differ.
+
+The DaSC paper's supplementary Table 2 reports, at IF=100 with human labels:
+- CIFAR-100N: DaSC 44.59, SFA 40.83, TABASCO 39.30;
+- CIFAR-10N: DaSC 39.72.
+These are published reference values, not results generated by this task.
+Record the source table and the protocol difference in the report.
+
+Run 3 seeds (42,43,44) sequentially if the one-batch two-network GPU smoke
+passes. Do not parallelize.
+If the smoke OOMs or the official source cannot be run without changing its
+method, stop and report the exact blocker; do not silently shrink batch size,
+remove a network, or replace the backbone.
+
+For each DaSC seed, report:
+- final-epoch Overall/Many/Medium/Few macro accuracy;
+- per-class accuracy;
+- official TEST opens;
+- source commit and local patch list;
+- exact dataset/index/noisy-label hashes;
+- environment and GPU memory peak;
+- seed and full training configuration.
+
+Expected report:
+BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/
+DaSC_CIFAR100N_IF100_3SEED_REPORT.md
+
+============================================================
+6. PHASE C — SECOND REAL-NOISE DATASET: CIFAR-10N-LT (IF=100)
+============================================================
+
+This phase is a genuine second human-annotation dataset, but still within
+the CIFAR-N family. Describe it accurately as cross-dataset / cross-class-count
+validation, not as full natural-image-domain generalization.
+
+Official CIFAR-10N human annotation source:
+https://raw.githubusercontent.com/UCSC-REAL/cifar-10-100n/main/data/CIFAR-10_human.pt
+
+Download the file locally to BCL_LTN/data/ (never commit it).
+Verify it contains:
+- clean_label
+- worse_label
+- aggre_label
+- random_label1, random_label2, random_label3
+
+Use worse_label as the observed noisy training label, matching the DaSC
+CIFAR-10N human-noise protocol. Verify clean_label exactly matches the
+official CIFAR-10 Python TRAIN labels in source order. Record file SHA256,
+full-dataset noise rate, and realized noise rate on the selected LT subset.
+
+Construct CIFAR-10N-LT with IF=100 using the clean CIFAR-10 train labels
+ONLY for deterministic subset construction:
+- original CIFAR-10 class order (10 classes);
+- n_k = int(5000 * 0.01 ** (k / 9)), k=0..9;
+- expected class counts:
+  [5000, 2997, 1796, 1077, 645, 387, 232, 139, 83, 50];
+- expected total = 12,406;
+- sample without replacement per class using a fixed NumPy RNG seed 0;
+- sort the final source indices into original CIFAR-10 source order;
+- save index array, class counts, seed, source hash, and manifest.
+Do not use TEST in subset construction.
+
+Observed labels for training:
+worse_label[fixed_indices] only.
+The clean training labels and the noisy/clean mismatch mask are offline-only
+truth for subset verification and post-training diagnostics. They must never
+be returned by the training Dataset or used in any optimizer/model update.
+
+Metric groups for this 10-class benchmark:
+- Many: top 3 classes by predeclared clean LT count;
+- Medium: middle 4 classes;
+- Few: bottom 3 classes.
+The mapping is determined by the exponential class-count order before any
+training and saved in a manifest. These rank-based groups are for reporting
+only; they must not alter any loss, gate, prior, estimator, or sample weight.
+Explain that this is a rank-quantile grouping for K=10 and is not the same
+absolute count threshold as the CIFAR-100N grouping.
+
+G2 transfer protocol:
+- Use the frozen G2 algorithm and hyperparameters, including R2 support gate
+  tau=4.0, support_floor=0.25, v22 reconciled consistency, A3_soft_noJS,
+  PiW(raw S)+Hellinger B2(lambda_H=1.0)+safe floor(m_min=5), G5 OFF,
+  and legacy v2 EM OFF.
+- ResNet-32, 3-view BCL path, FP32, batch 256, 200 epochs, same optimizer,
+  warmup, LR schedule, EMA and post-milestone settings as G2 CIFAR-100N.
+- Use num_classes=10 and dynamic class-count tensors; do not hardcode 100
+  anywhere in the new CIFAR-10N data/evaluation path.
+- Reuse the same model/loss/estimator/gate equations. Only generalize dataset
+  and class-count plumbing. No method changes and no hyperparameter sweeps.
+- Original BCL control uses the same CIFAR-10N-LT subset, noisy labels,
+  initialization seed, training budget, and BCL objective.
+- For each seed 42/43/44, Original BCL and G2 must have identical initial
+  model-state SHA256 for the 10-class BCLCIFARModel constructor.
+- Train runs sequentially; never parallelize.
+
+Implementation guardrails:
+- Do not alter the existing CIFAR-100N Real execution path.
+- Prefer a separate CIFAR-10N dataset adapter/config and a dataset-generic
+  model-construction path with default CIFAR-100 behavior unchanged.
+- Audit every K=100, N=10847, CIFAR-100 test path, and fixed SHA assumption
+  before enabling the new dataset.
+- BCLCIFARModel already accepts num_classes; use that public constructor.
+- Confirm all losses/estimators accept K=10 and produce finite outputs.
+- If any class grouping helper is used by training rather than reporting,
+  do not silently change its semantics; prove the rank grouping is diagnostics
+  only. The R2 support gate must continue to use its original class-support
+  equation.
+- Add tests for:
+  1. CIFAR10-LT counts and fixed index SHA reproducibility;
+  2. clean-label alignment and worse_label alignment;
+  3. training Dataset returns only views, observed labels, source indices;
+  4. no clean truth/mask enters losses or optimizer;
+  5. model output dimensions [batch,10] and prototype dimensions [10,...];
+  6. estimated transition is [10,10], row-stochastic and finite;
+  7. estimated prior has 10 entries and sums to one;
+  8. R2 gate outputs finite [batch] weights;
+  9. per-epoch sample coverage equals 12,406 unique indices;
+  10. TEST is not opened before final evaluation and is opened exactly once.
+- Add a one-step FP32 GPU smoke for original BCL and G2 at batch 256.
+- Do not start the six 200-epoch formal CIFAR-10N runs until all tests and
+  both GPU smokes pass.
+- If any invasive refactor would change the existing CIFAR-100N path, stop,
+  keep the code isolated, and report the blocker instead of proceeding.
+
+If all tests and both smokes pass, run the paired three-seed CIFAR-10N-LT
+study (Original BCL + G2, seeds 42/43/44), sequentially, with one final TEST
+evaluation per run. Do not early-stop based on validation or TEST accuracy.
+If a run OOMs, stop; do not silently reduce batch size or precision.
+
+Expected report:
+BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/
+G2_CIFAR10N_LT_IF100_3SEED_REPORT.md
+
+============================================================
+7. TESTS, REPORTING, AND COMPLETION CRITERIA
+============================================================
+
+Before any formal GPU run:
+- run all existing relevant tests;
+- add and run seed-parameterization tests;
+- run BCL seed43/44 smoke;
+- run DaSC two-network smoke;
+- run CIFAR-10N data/model/loss/gate tests and two one-step GPU smokes;
+- verify no source modifications under BCL_AUDIT/;
+- verify G2 method modules remain unchanged;
+- verify clean git state and source hashes.
+
+Formal runs must be sequential:
+1. Original BCL seed43;
+2. Original BCL seed44;
+3. DaSC seeds42,43,44;
+4. CIFAR-10N-LT paired runs, only after all Phase-C gates pass.
+
+For each 3-seed method comparison:
+- mean ± sample standard deviation (ddof=1);
+- per-seed paired deltas;
+- win count out of 3;
+- per-class accuracy and dead-class count;
+- no p-values or unsupported significance claims.
+
+The final top-level report must summarize:
+- Original BCL vs G2 on CIFAR-100N Real;
+- DaSC vs G2 on the exact CIFAR-100N-LT subset;
+- Original BCL vs G2 on CIFAR-10N-LT;
+- whether Few improvement is consistent in 3/3 seeds;
+- whether Overall is maintained;
+- all protocol deviations from published DaSC;
+- limitations: CIFAR-10N-LT is cross-dataset/cross-class-count within CIFAR-N,
+  not a full cross-domain benchmark.
+
+Expected top-level report:
+BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/
+G2_EXTERNAL_VALIDATION_SUMMARY.md
+
+Commit only:
+- source code;
+- unit tests;
+- compact Markdown reports;
+- upstream DaSC source + MIT license + commit metadata if vendored.
+
+Do not commit binary data, checkpoints, logs, or large generated artifacts.
+Push only this task branch. Do not merge it.
+
+============================================================
+8. FINAL CODEX RESPONSE REQUIRED
+============================================================
+
+When finished, report:
+1. branch and final commit SHA;
+2. exact changed files;
+3. tests passed/failed;
+4. original BCL seed43/44 metrics and paired 3-seed table;
+5. DaSC seed results, final-only evaluation policy, and protocol deviations;
+6. CIFAR-10N-LT data manifest, noise rate, class counts, and paired results;
+7. official TEST open counts for every run;
+8. initial-state/data/source SHA256 checks;
+9. any stage not completed and the exact technical reason.
+
+Do not claim success for a stage whose required run, audit, or report is missing.
