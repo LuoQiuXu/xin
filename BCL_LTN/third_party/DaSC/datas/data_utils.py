@@ -22,10 +22,8 @@ import random
 import numpy as np
 import copy
 import re
-import requests
 import io
 
-from torchnet.meter import AUCMeter
 import pdb
             
 def unpickle(file):

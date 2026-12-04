@@ -253,7 +253,8 @@ Formal seeds must run sequentially, each with a fresh output root:
 
 foreach ($Seed in 42, 43, 44) {
   $Out = "BCL_LTN\outputs\G2_EXTERNAL_VALIDATION_20261204\DaSC_paper_aligned_seed$Seed"
-  python -B $Script @Common --seed $Seed --output-root $Out
+  $SmokeReceipt = "BCL_LTN\outputs\G2_EXTERNAL_VALIDATION_20261204\DaSC_smoke_seed${Seed}_20261204_01\smoke_receipt.json"
+  python -B $Script @Common --seed $Seed --output-root $Out --smoke-receipt $SmokeReceipt
   if ($LASTEXITCODE -ne 0) {
     throw "DaSC seed $Seed failed; stop Phase B and preserve its logs."
   }
@@ -296,3 +297,48 @@ metrics, hashes, TEST-open counts, and exact blockers.
 If Phase B cannot be completed, say so explicitly and stop Phase B. Do not
 hold Phase A seed43/44 or Phase C CIFAR-10N-LT waiting for DaSC. Continue the
 independent phases once their own gates pass.
+
+9. SUPPLEMENTAL DASC VALIDATION GATES — STOP AFTER SMOKE FOR THIS ROUND
+---------------------------------------------------------------------
+A. Compile the vendored Python sources and changed tests.
+B. Run test_dasc_paper_alignment.py. Exercise the one-open TEST gate with a
+   temporary fixture only.
+C. Run the real fixed-TRAIN integration tests in test_dasc_fixed_cifar100n.py.
+   Verify the five Dataset modes, tuple arities 5/5/5/3/3, exact source-index
+   alignment, observed labels, selected GMM weights, and reporting groups.
+D. Run the clean-label isolation audit in test_dasc_fixed_cifar100n.py.
+   Set DASC_DATA_ROOT, DASC_INDICES_FILE and DASC_STAGE1_ROOT to the same locked
+   paths supplied to the entry point. Set CUDA_VISIBLE_DEVICES=-1 for CPU tests.
+   The access audit records Python file opens and directory scans and rejects
+   truth/ throughout initialization and training. The fixed loader uses zero
+   workers, so these accesses are visible to the same process.
+E. For each seed, run the actual DaCC/GMM on all 10,847 TRAIN positions with
+   two untrained official models, using diagnostic epoch 0 to match those
+   model states. Formal DaCC selection still begins after the 30-epoch warmup.
+   Save the two full GMM vectors and a hashed preflight receipt. Validate
+   per-class GMM support, finite scores and prototypes, nonconstant global
+   normalization, valid probabilities, and exact selected positions. A failed
+   precheck blocks DaSC. Do not add samples or alter GMM or gate parameters.
+F. For each seed, run --smoke-only with its matching --preflight-receipt.
+   It runs the real labeled/unlabeled training function once for each network.
+   The smoke initializes its nonempty contrastive queues from genuine weak
+   TRAIN views. Both contrastive losses must be active, the MIDL target must
+   be column zero in every row, and both optimizers must update parameters.
+   Check finite inputs, losses and gradients and zero official TEST opens.
+G. Formal execution requires a matching passed smoke receipt and separate
+   authorization for this round. Supply fresh outputs for every seed and phase.
+
+Run E and F serially with the same $Common flags above, the prescribed Python
+interpreter, and a fresh output per seed. For E use --preflight-only and
+--output-root BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_preflight_seed${Seed}_20261204_01.
+For F use --smoke-only, --preflight-receipt <E output>/preflight_receipt.json,
+and --output-root BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_smoke_seed${Seed}_20261204_01.
+If a path is already occupied, choose a fresh suffix and record it in the
+report. Phase E and F may not start simultaneously.
+
+The fixed entry point disables both TF32 flags, selects highest FP32 matmul
+precision if available, and validates AMP state, parameter, view and loss
+dtypes at runtime. It records software versions, device, data and source
+fingerprints, and observed data-access counters. No formal run or official
+TEST is part of this validation round. Phase A and Phase C retain independent
+gates.

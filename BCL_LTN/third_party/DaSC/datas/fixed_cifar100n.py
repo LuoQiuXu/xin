@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pickle
+import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from weakref import WeakMethod
 
 import numpy as np
 import torch
@@ -27,6 +31,77 @@ FIXED_TRAIN_SHA256 = "735e79b04f092ca3d2e6d07f368c0a7d70d48c48d28865950cc24454cf
 FIXED_META_SHA256 = "a5d4786345c961390f865e93b434dbd5c6904ce880667e0cb888c97d449f28b9"
 NUM_SAMPLES = 10_847
 NUM_CLASSES = 100
+
+
+class DataAccessAudit:
+    """Observe actual training-process file opens and guard the final TEST read."""
+
+    def __init__(self, test_path: Path, truth_directory: Path):
+        self.test_path = Path(os.path.abspath(test_path))
+        self._test = self._canonical(self.test_path)
+        self._truth = self._canonical(truth_directory)
+        self._sealed = False
+        self._reading_test = False
+        self.test_open_count = 0
+        self.test_access_denied = 0
+        self.truth_access_attempts = 0
+        self.truth_access_denied = 0
+        callback = WeakMethod(self._audit)
+
+        def observe(event, arguments):
+            audit = callback()
+            if audit is not None:
+                audit(event, arguments)
+
+        sys.addaudithook(observe)
+
+    @staticmethod
+    def _canonical(path):
+        return os.path.normcase(os.path.abspath(os.fsdecode(path)))
+
+    def _audit(self, event, arguments):
+        if event not in {"open", "os.listdir", "os.scandir"} or not isinstance(
+            arguments[0], (str, bytes, os.PathLike)
+        ):
+            return
+        path = self._canonical(arguments[0])
+        if path == self._truth or path.startswith(self._truth + os.sep):
+            self.truth_access_attempts += 1
+            self.truth_access_denied += 1
+            raise RuntimeError("CIFAR-100N truth/ access is forbidden")
+        if event == "open" and path == self._test:
+            if not self._sealed or not self._reading_test or self.test_open_count:
+                self.test_access_denied += 1
+                raise RuntimeError("Official TEST open is forbidden outside the one sealed final read")
+            self.test_open_count += 1
+
+    def seal_training(self):
+        if self._sealed or self.test_access_denied or self.test_open_count or self.truth_access_denied:
+            raise RuntimeError("Cannot seal training after a data-access violation or a previous seal")
+        self._sealed = True
+
+    @contextmanager
+    def final_read(self):
+        if not self._sealed:
+            raise RuntimeError("TEST access is forbidden before training is sealed")
+        if self.test_open_count or self._reading_test:
+            raise RuntimeError("the official CIFAR-100 TEST pickle may be opened exactly once")
+        self._reading_test = True
+        try:
+            yield
+        finally:
+            self._reading_test = False
+
+    def evidence(self):
+        return {
+            "monitor": "CPython audit hook (open, os.listdir, os.scandir)",
+            "truth_directory_opened": self.truth_access_attempts > self.truth_access_denied,
+            "truth_access_attempts": self.truth_access_attempts,
+            "truth_access_denied": self.truth_access_denied,
+            "test_open_count": self.test_open_count,
+            "test_access_denied": self.test_access_denied,
+            "training_sealed": self._sealed,
+        }
 
 
 def sha256_file(path: Path) -> str:
@@ -137,6 +212,9 @@ class FixedCIFAR100NDataLoader:
             data_root = data_root / "cifar-100-python"
         indices_file = Path(indices_file).expanduser().resolve()
         regime_dir = Path(stage1_data_root).expanduser().resolve() / regime
+        if num_workers != 0:
+            raise ValueError("The fixed protocol requires num_workers=0 for process-wide access auditing")
+        self.access_audit = DataAccessAudit(data_root / "test", regime_dir / "truth")
 
         train_path = data_root / "train"
         meta_path = data_root / "meta"
@@ -170,7 +248,9 @@ class FixedCIFAR100NDataLoader:
         ):
             raise RuntimeError("CIFAR-100N regime manifest does not match the locked subset")
 
-        observed_path = regime_dir / str(manifest.get("observed_labels_file", "observed_labels.npy"))
+        if manifest.get("observed_labels_file") != "observed_labels.npy":
+            raise RuntimeError("Unexpected observed-label path in the locked regime manifest")
+        observed_path = regime_dir / "observed_labels.npy"
         if not observed_path.is_file() or sha256_file(observed_path) != FIXED_OBSERVED_SHA256:
             raise RuntimeError("CIFAR-100N observed-label SHA256 mismatch")
         if manifest.get("observed_labels_sha256") != FIXED_OBSERVED_SHA256:
@@ -217,10 +297,8 @@ class FixedCIFAR100NDataLoader:
         self.test_batch_size = int(test_batch_size)
         self.num_workers = int(num_workers)
         self.root_dir = data_root
-        self.training_sealed = False
-        self.test_open_count = 0
         self.test_source_sha256 = None
-        self.identity = {
+        self._identity = {
             "regime": regime,
             "num_samples": NUM_SAMPLES,
             "num_classes": NUM_CLASSES,
@@ -231,7 +309,6 @@ class FixedCIFAR100NDataLoader:
             "observed_class_counts": observed_counts.tolist(),
             "clean_class_counts_offline_preflight": clean_subset_counts.tolist(),
             "class_groups": class_groups,
-            "truth_directory_opened": False,
         }
 
         normalize = transforms.Normalize((0.507, 0.487, 0.441), (0.267, 0.256, 0.276))
@@ -254,7 +331,15 @@ class FixedCIFAR100NDataLoader:
         ])
 
     def seal_training(self) -> None:
-        self.training_sealed = True
+        self.access_audit.seal_training()
+
+    @property
+    def identity(self):
+        return {**self._identity, **self.access_audit.evidence()}
+
+    @property
+    def test_open_count(self):
+        return self.access_audit.test_open_count
 
     def _loader(self, dataset: Dataset, batch_size: int, shuffle: bool) -> DataLoader:
         if len(dataset) == 0:
@@ -285,11 +370,9 @@ class FixedCIFAR100NDataLoader:
         if mode == "train":
             if select_index is None or prob is None:
                 raise ValueError("DaSC train mode requires select_index and full GMM probabilities")
-            selected = np.asarray(select_index, dtype=np.int64)
-            if selected.ndim != 1 or np.unique(selected).size != selected.size:
-                raise ValueError("selected sample positions must be a unique 1-D array")
-            if selected.size == 0 or np.any(selected < 0) or np.any(selected >= NUM_SAMPLES):
-                raise ValueError("selected sample positions are empty or out of range")
+            selected = np.asarray(select_index)
+            if selected.size == 0 or np.asarray(prob).shape != (NUM_SAMPLES,):
+                raise ValueError("fixed DaSC requires nonempty selected positions and full-subset probabilities")
             selected_prob = align_labeled_probabilities(
                 prob, selected, total_samples=NUM_SAMPLES
             )
@@ -323,22 +406,21 @@ class FixedCIFAR100NDataLoader:
             return self._loader(dataset, self.batch_size, False)
 
         if mode == "test":
-            if not self.training_sealed:
-                raise RuntimeError("TEST access is forbidden before training is sealed")
-            if self.test_open_count != 0:
-                raise RuntimeError("the official CIFAR-100 TEST pickle may be opened exactly once")
-            test_path = self.root_dir / "test"
-            if not test_path.is_file():
-                raise FileNotFoundError(test_path)
-            test_bytes = test_path.read_bytes()
+            with self.access_audit.final_read():
+                test_bytes = self.access_audit.test_path.read_bytes()
+            if self.test_open_count != 1:
+                raise RuntimeError("Expected exactly one observed TEST file open")
             self.test_source_sha256 = hashlib.sha256(test_bytes).hexdigest()
             test_dict = pickle.loads(test_bytes, encoding="latin1")
             test_images = np.asarray(test_dict["data"], dtype=np.uint8)
             test_labels = np.asarray(test_dict["fine_labels"], dtype=np.int64)
             if test_images.shape != (10_000, 3 * 32 * 32) or test_labels.shape != (10_000,):
                 raise RuntimeError("unexpected CIFAR-100 TEST pickle shape")
+            if np.any((test_labels < 0) | (test_labels >= NUM_CLASSES)) or not np.all(
+                np.bincount(test_labels, minlength=NUM_CLASSES) == 100
+            ):
+                raise RuntimeError("official TEST does not contain 100 examples per class")
             test_images = test_images.reshape(10_000, 3, 32, 32).transpose(0, 2, 3, 1).copy()
-            self.test_open_count += 1
             dataset = _FixedTestDataset(test_images, test_labels, self.transform_test)
             return self._loader(dataset, self.test_batch_size, False)
 

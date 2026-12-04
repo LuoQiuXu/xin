@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import pickle
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,8 @@ from dasc_paper_alignment import (  # noqa: E402
     grouped_macro_accuracy,
     make_midl_positive_targets,
 )
+from dasc_validation import check_gmm_selection, normalize_gmm_input, require_fp32  # noqa: E402
+from datas.fixed_cifar100n import DataAccessAudit, FixedCIFAR100NDataLoader  # noqa: E402
 
 
 def test_midl_positive_target_is_column_zero_for_every_query():
@@ -81,3 +84,68 @@ def test_grouped_macro_accuracy_uses_predeclared_class_ids():
     assert result["many"] == pytest.approx(18.0)
     assert result["medium"] == pytest.approx(53.0)
     assert result["few"] == pytest.approx(85.5)
+
+
+def test_actual_entry_imports_without_creating_a_training_or_test_loader():
+    from experiment import train_cifar_ssl
+
+    assert callable(train_cifar_ssl.train)
+    assert callable(train_cifar_ssl.prototypical_eval_train)
+    assert train_cifar_ssl.test_loader is None
+    assert not hasattr(train_cifar_ssl, "net1")
+
+
+def test_gmm_normalization_rejects_bad_input_with_class_and_count():
+    values = np.array([[0.1], [0.3], [0.4], [0.9]], dtype=np.float32)
+    labels = np.array([0, 0, 1, 1])
+    result, summary = normalize_gmm_input(values, labels, 2)
+    assert result.min() == 0 and result.max() == 1
+    assert summary["observed_class_counts"] == [2, 2]
+    with pytest.raises(RuntimeError, match=r"class, observed count.*\(1, 1\)"):
+        normalize_gmm_input(values[:-1], labels[:-1], 2)
+    with pytest.raises(RuntimeError, match=r"max == min"):
+        normalize_gmm_input(np.ones_like(values), labels, 2)
+    values[3] = np.inf
+    with pytest.raises(RuntimeError, match=r"nonfinite.*\(1, 2\)"):
+        normalize_gmm_input(values, labels, 2)
+
+
+def test_gmm_selection_checks_full_probabilities_and_positions():
+    labels = np.array([0, 0, 1, 1])
+    probabilities = np.array([0.15, 0.82, 0.30, 0.93])
+    selected = np.array([1, 3])
+    result = check_gmm_selection(labels, selected, probabilities, 0.5, 2)
+    assert result["selected_class_counts"] == [1, 1]
+    with pytest.raises(RuntimeError, match="position"):
+        check_gmm_selection(labels, np.array([1, 1]), probabilities, 0.5, 2)
+    with pytest.raises(RuntimeError, match="probability vector"):
+        check_gmm_selection(labels, selected, probabilities[:-1], 0.5, 2)
+
+
+def test_fp32_guard_rejects_a_non_float32_input():
+    require_fp32(loss=torch.zeros(1, dtype=torch.float32))
+    with pytest.raises(RuntimeError, match="torch.float64"):
+        require_fp32(loss=torch.zeros(1, dtype=torch.float64))
+
+
+def test_test_loader_gate_uses_one_observed_open_on_a_temporary_pickle(tmp_path):
+    path = tmp_path / "test"
+    with path.open("wb") as stream:
+        pickle.dump({
+            "data": np.zeros((10_000, 3 * 32 * 32), dtype=np.uint8),
+            "fine_labels": np.repeat(np.arange(100), 100).tolist(),
+        }, stream)
+    loader = FixedCIFAR100NDataLoader.__new__(FixedCIFAR100NDataLoader)
+    loader.access_audit = DataAccessAudit(path, tmp_path / "truth")
+    loader.test_batch_size, loader.num_workers = 64, 0
+    loader.transform_test = np.asarray
+    with pytest.raises(RuntimeError, match="before training is sealed"):
+        loader.run("test")
+    assert loader.test_open_count == 0
+    loader.seal_training()
+    assert len(loader.run("test").dataset) == 10_000
+    assert loader.test_open_count == 1
+    assert len(loader.test_source_sha256) == 64
+    with pytest.raises(RuntimeError, match="exactly once"):
+        loader.run("test")
+    assert loader.test_open_count == 1
