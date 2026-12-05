@@ -1,0 +1,124 @@
+{
+  "status": "completed",
+  "analysis_argv": [
+    "D:\\app\\minicondaaa\\envs\\xiaoju\\python.exe",
+    "-B",
+    "BCL_LTN/analysis/dasc_bcl_classwise_attribution.py",
+    "--repo-root",
+    ".",
+    "--output-dir",
+    "BCL_LTN/outputs/DASC_BCL_CLASSWISE_ATTRIBUTION_20261205"
+  ],
+  "python": "3.12.12 | packaged by Anaconda, Inc. | (main, Oct 21 2025, 20:05:38) [MSC v.1929 64 bit (AMD64)]",
+  "dependencies": {
+    "matplotlib": "3.11.2",
+    "numpy": "2.5.2"
+  },
+  "matplotlib_backend": "Agg",
+  "source_git_commit": "2a21e1594de649cfffcb0be183f002a16f0a9d25",
+  "input_digest_basis": "raw bytes of committed Git blobs",
+  "inputs": {
+    "dasc_report": {
+      "path": "BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_CIFAR100N_IF100_3SEED_REPORT.md",
+      "git_blob": "6dd674916d2fdbbffb4d97b447ac970b496cecbd",
+      "sha256": "bdb1d689667d83d54dc70c2fcca8a6d88be3435c76f2fae2908e4102c0db0591"
+    },
+    "dasc_alignment": {
+      "path": "BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DASC_PAPER_ALIGNMENT_IMPLEMENTATION_REPORT.md",
+      "git_blob": "5ff769305ba415b4e96fc9bdf4f64c08a2e65e97",
+      "sha256": "526c7ac0a25c7dd775c4a954f2f6d37f3bfc1f37b2ee6412bbb4e6e37da66da8"
+    },
+    "bcl_classes": {
+      "path": "BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/per_class_diagnostics_3seed.csv",
+      "git_blob": "b219b1db3f97726ea7c3bb517ec549c86dc6e230",
+      "sha256": "deca59695174b54363afe803dba47225c78ce52c9fdebb84dca97d3796443097"
+    },
+    "bcl_gate": {
+      "path": "BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/v22_phase1_per_class_gate_quality.csv",
+      "git_blob": "7599527852cad23e8b94fee7d9429f5ae1102095",
+      "sha256": "f3fa3cdf2662ced680e84c813abec6b27c82a5ee310027f4c10d51c32e5ff188"
+    },
+    "bcl_report": {
+      "path": "BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/NTC_BCL_V22_3SEED_CONFIRMATION_REPORT.md",
+      "git_blob": "57984b96d396ac089823d5f14e7d2b887ed93053",
+      "sha256": "01ca8b6ecd361b1eceb5f622021db7d6c05c2e22296d5ded7a6ca8426ced4b05"
+    },
+    "bcl_gate_report": {
+      "path": "BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/V22_GATE_FAILURE_ATTRIBUTION_REPORT.md",
+      "git_blob": "c6d3d0b070f414d936d13fe24232ea61be39c481",
+      "sha256": "d89e4ec996a59e86b0efb77ad220578a1ec0618ea84f815bb6306e94beb318e4"
+    }
+  },
+  "outputs": [
+    {
+      "path": "classwise_summary.csv",
+      "bytes": 44952,
+      "sha256": "645d9165dd44320262a6a4c635f0bbf2ea3daad8529df045587c0f7d65bd37f4"
+    },
+    {
+      "path": "DASC_BCL_CLASSWISE_ATTRIBUTION_REPORT.md",
+      "bytes": 11308,
+      "sha256": "c68dd09225fb2eb1e3d96c60b5e951d9dcb45875eb2e82dadb319649c61b167c"
+    },
+    {
+      "path": "data_validation.json",
+      "bytes": 24870,
+      "sha256": "9f577535a812275badac0cd137c420e3a3f413fc8b83024f0c377072a4e5235d"
+    },
+    {
+      "path": "few_noise_flow_cases.csv",
+      "bytes": 2351,
+      "sha256": "61ea59ca90ba72e656df289b300d3f3236241be1c884945c481513ea4edb5bba"
+    },
+    {
+      "path": "few_support_strata.csv",
+      "bytes": 774,
+      "sha256": "0333702ceb4323f3e7b1cecfa901dac265c67c58f52bb76510f4a426d2b54d49"
+    },
+    {
+      "path": "gate_context_summary.csv",
+      "bytes": 2301,
+      "sha256": "8d39d717360bb05662d378752e7af81f38ae3e08692813ab2cb4661449cb961e"
+    },
+    {
+      "path": "group_summary.csv",
+      "bytes": 2254,
+      "sha256": "fff9b06f916dae8078ad24d99c762b48ae1e16b6e9e34749d491ed0b5f39c185"
+    },
+    {
+      "path": "plots/classwise_delta_rank.png",
+      "bytes": 47588,
+      "sha256": "e8a11fdbc65307a66d4a476aebd7a86d3174c36305f0aa525692d0a4182bd007"
+    },
+    {
+      "path": "plots/few_delta_vs_clean_kept.png",
+      "bytes": 36548,
+      "sha256": "5b2d44d6488125fffa477253dbb379f4fb476dc46f4603947dea28159c65eed9"
+    },
+    {
+      "path": "plots/few_delta_vs_noise_flow.png",
+      "bytes": 48892,
+      "sha256": "603982aedd151ba18c15f96a74189164ec029dbef5ca6db36c58d95957d868f7"
+    },
+    {
+      "path": "seed_class_paired_results.csv",
+      "bytes": 36263,
+      "sha256": "25630acfa25b0114099f86db2b4a945d5711fbfc03e3ddcebe39dab2e7821a98"
+    },
+    {
+      "path": "support_noise_correlations.csv",
+      "bytes": 1590,
+      "sha256": "92efe6d328eef7836f316e0c62126ac8f6202db5982373a1ba79bb36e03ab347"
+    }
+  ],
+  "manifest_self_hash": "excluded because a file cannot include its own stable digest",
+  "device": "cpu",
+  "cuda_visible_devices": "-1",
+  "cuda_initialized": false,
+  "gpu_used": false,
+  "model_or_checkpoint_loaded": false,
+  "training_or_evaluation_invoked": false,
+  "raw_official_test_open_count": 0,
+  "truth_open_count": 0,
+  "raw_official_test_access_statement": "未打开原始官方 TEST 数据文件或图像，仅读取归档 TEST 指标表。"
+}
