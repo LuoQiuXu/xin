@@ -1,0 +1,318 @@
+# Codex 任务：DaSC vs. NTC-BCL v2.2 类别级离线归因分析
+
+## 0. 执行位置与研究边界
+
+- Repository: `LuoQiuXu/xin`
+- 当前任务分支：`research/dasc-bcl-classwise-attribution-20261205`
+- 分支基点：DaSC 正式复现分支 `research/ntc-bcl-dasc-paper-aligned-20261204`，基点 commit `9c7f0d4810feec7b3d241c77fe6047a54a70c510`。
+- 本任务只做**离线、只读、CPU 类别级归因**。不训练、不微调、不运行任何模型、不使用 GPU。
+- 目标：用已经归档的 DaSC 三种子逐类 TEST 指标与 BCL v2.2 三种子逐类诊断，回答：
+  1. 哪些类别 DaSC 稳定优于 BCL v2.2，哪些类别 BCL v2.2 稳定优于 DaSC？
+  2. BCL v2.2 相对 v2.1 的类别级收益，是否集中在 BCL 相对 DaSC 占优的尾类？
+  3. 两种方法的类别级性能差异，与可靠干净监督支撑、噪声流入/流出及少量已有门控质量指标有什么关系？
+
+**不要把本任务扩展成新机制搜索。** 不新增训练实验，不提出或实现新损失函数，不修改现有算法。
+
+## 1. 唯一允许读取的数据源
+
+只读取以下已经提交到 Git 的文本文件：
+
+### DaSC
+
+1. `BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_CIFAR100N_IF100_3SEED_REPORT.md`
+   - 从“逐类准确率”章节解析 100 个类别的 clean TRAIN 数量、observed TRAIN 数量，以及 Seed 42/43/44 的逐类准确率。
+   - 报告明确每个测试类别有 100 张图像，逐类准确率单位为百分比。
+2. `BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DASC_PAPER_ALIGNMENT_IMPLEMENTATION_REPORT.md`
+   - 仅用于理解已披露的论文对齐修正和复现边界，不从中读取额外指标。
+
+### NTC-BCL v2.2
+
+3. `BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/per_class_diagnostics_3seed.csv`
+   - 关键字段：`seed,class_id,group,clean_count,clean_kept_count,noisy_obs_count,noisy_out_count,v21_test_ema,v22_test_ema`。
+4. `BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/v22_phase1_per_class_gate_quality.csv`
+   - 关键字段：`seed,class_id,group,clean_kept_count,obs_count,noisy_obs_count,anchor_support_ep160, v22_minus_v21_test_ema, ep160_obs_mean_beta, ep160_obs_agree, ep160_obs_stable_160_180`。
+5. `BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/NTC_BCL_V22_3SEED_CONFIRMATION_REPORT.md`
+   - 只用于复核 v2.2 的官方三种子分组均值和协议说明。
+6. `BCL_LTN/outputs/NTC_BCL_V22_PAIRED_3SEED_20261202/V22_GATE_FAILURE_ATTRIBUTION_REPORT.md`
+   - 只用于准确理解已有门控字段的含义和既有结论，不能把它当作新的样本级证据。
+
+禁止读取其他目录中未列出的文件来补齐数据。若上述文件字段缺失或结构变化，先报告阻塞原因，不要猜测替代字段。
+
+## 2. 严格禁止事项
+
+以下是硬约束：
+
+- **不得打开、读取、哈希、解码或重新构造 CIFAR-100N 官方 TEST 文件/图像。**
+- 不得读取 `truth/`、逐样本 clean label、任何 Oracle 样本标签文件。
+- 不得加载 checkpoint、模型权重、训练张量或 optimizer state。
+- 不得调用任何训练、验证、评估、数据集构造或模型 forward 入口。
+- 不得运行 DaSC 或 BCL 的训练/评估脚本。
+- 不得启动 CUDA；代码必须能在无 GPU 环境运行。
+- 不得修改 DaSC vendored upstream、BCL 核心训练代码、冻结报告、原始 CSV、原始 JSON 或既有实验结果。
+- 不得把 clean-label 派生字段用于训练或算法输入。本任务中它们仅是**事后 Oracle 诊断变量**。
+- 不得做显著性检验、因果宣称或用三个 seed 伪装成 300 个独立实验。
+- 不得为追求结论而进行无边界的相关性/特征扫描。
+
+读取已提交的 Markdown/CSV 中已有逐类 TEST 数字属于离线结果分析，不构成重新访问 TEST 数据集。必须在报告中明确区分二者。
+
+## 3. 数据解析与一致性校验（先做，失败则停止分析）
+
+编写健壮的解析器，不允许人工复制/硬编码 100 行数据。
+
+### 3.1 DaSC Markdown 解析
+
+从指定报告的“逐类准确率”表解析：
+
+- `class_id`：0–99
+- `group`：Many / Medium / Few
+- `clean_count`：固定 clean TRAIN 类别数量
+- `obs_count`：observed TRAIN 标签数量
+- `dasc_seed42`, `dasc_seed43`, `dasc_seed44`
+
+只解析该章节的目标表格行，忽略其他 Markdown 表格。确保恰好 100 行、class_id 唯一且覆盖 0–99。
+
+### 3.2 BCL 表解析
+
+读取两个 CSV，按 `(seed,class_id)` 作为唯一键：
+
+- `per_class_diagnostics_3seed.csv`：应有 300 行。
+- `v22_phase1_per_class_gate_quality.csv`：应有 300 行。
+
+确保 seed 恰好为 42/43/44，每个 seed 都完整覆盖 class_id 0–99，且不存在重复键。
+
+### 3.3 数据语义和跨文件核验
+
+对每个 seed/class 检查：
+
+1. DaSC 的 `clean_count` 与 BCL 的 `clean_count` 一致。
+2. DaSC 的 `obs_count` 与 gate-quality CSV 的 `obs_count` 一致。
+3. `clean_count == clean_kept_count + noisy_out_count`。
+4. `obs_count == clean_kept_count + noisy_obs_count`。
+5. 两份 BCL CSV 中的 `clean_kept_count`、`noisy_obs_count`、`group`、`v22_minus_v21_test_ema` 在相同 seed/class 上一致。
+6. clean/observed 计数和 group 应与固定数据一致；检查其跨 seed 不变性。若不变性不成立，输出具体冲突，不要静默平均。
+7. 分组数量应为 Many=35、Medium=35、Few=30；总计 100。
+
+任一核心校验失败时：
+- 输出 `data_validation.json` 和一份短的阻塞报告；
+- 不生成看似有效的归因结论；
+- 不要通过容差、猜测或手工覆盖来绕过失败。
+
+## 4. 核心分析 A：严格按 seed 配对的逐类比较
+
+对每个 `seed,class_id` 计算：
+
+```
+delta_dasc_minus_bcl_v22 = dasc_accuracy - bcl_v22_test_ema
+```
+
+单位为百分点（pp）。正数代表 DaSC 更高，负数代表 BCL v2.2 更高。
+
+生成 300 行 seed-class 明细，并聚合为 100 行 class-level 汇总。每个类别至少包含：
+
+- class_id、group、clean_count、obs_count
+- clean_kept_count、noisy_obs_count、noisy_out_count
+- DaSC 三种子准确率及均值、样本标准差
+- BCL v2.2 三种子准确率及均值、样本标准差
+- 三种子逐一 delta
+- delta 均值、样本标准差、中位数
+- DaSC wins / BCL wins / ties（按三个 seed 逐一计数）
+- 方向稳定性：
+  - `DASC_STABLE_WIN`：三个 seed 的 delta 全部 > 0
+  - `BCL_STABLE_WIN`：三个 seed 的 delta 全部 < 0
+  - `MIXED_OR_TIE`：其余情况
+
+**不要将 seed 42 的 DaSC 结果与 BCL seed 43 等错位比较。** 只按相同 seed 标签配对，并在报告中说明这属于 matched-seed 描述性对照，不代表相同初始化或严格配对随机化实验。
+
+### 4.1 分组汇总
+
+对 Overall（100 类宏平均）、Many（35 类宏平均）、Medium（35 类宏平均）、Few（30 类宏平均）分别：
+
+1. 先计算每个 seed 的 DaSC、BCL v2.2、delta 分组宏平均。
+2. 再计算三种子均值和样本标准差（ddof=1）。
+3. 同时报告三种子逐 seed delta，不能只报告汇总均值。
+4. 从逐类数据重算结果，并与两份正式报告的 headline metrics 交叉核验，允许的差异仅为显示舍入误差（建议 ≤0.02pp）。
+
+重点确认此前汇总所示的整体趋势是否在逐类数据中重现：DaSC 的 Many/Medium 优势，以及 BCL v2.2 的 Few 优势。若重算结果不同，以原始 CSV/Markdown 逐类数据为准，并解释差异来源。
+
+### 4.2 类别级胜负结构
+
+输出：
+- DaSC 稳定胜出的类别清单；
+- BCL v2.2 稳定胜出的类别清单；
+- seed 间方向不一致/平局的类别清单；
+- 各组（Many/Medium/Few）的 wins/losses/ties 计数；
+- 全部 100 类完整排序，不只展示 Top-K。
+
+报告中可以额外列出 delta 最大和最小的类别，但不得用少数类别代替总体分布。
+
+## 5. 核心分析 B：可靠监督与噪声流入/流出
+
+以下计数是从 clean-label audit 得到的事后类别级信息，只能作为 Oracle post-hoc explanatory variables：
+
+- `clean_count`：原始 clean LT 类别数量；
+- `clean_kept_count`：原本属于该类且观测标签仍正确的样本数；
+- `noisy_obs_count`：由其他真实类别错标流入当前观测类别的样本数；
+- `noisy_out_count`：原本属于当前真实类别、但被错标流出的样本数；
+- `obs_count`：当前观测标签下的类别数量。
+
+派生以下指标：
+
+```
+clean_retention_rate = clean_kept_count / clean_count
+noise_inflow_fraction = noisy_obs_count / obs_count
+noise_outflow_fraction = noisy_out_count / clean_count
+net_count_shift = (obs_count - clean_count) / clean_count
+```
+
+在 All_100、Many_35、Medium_35、Few_30 四个范围内，分析 class-level mean delta 与以下变量的 Pearson、Spearman 相关：
+
+1. `clean_kept_count`
+2. `clean_retention_rate`
+3. `noise_inflow_fraction`
+4. `noise_outflow_fraction`
+5. `net_count_shift`
+
+要求：
+- 明确报告每个相关系数的类别数 n。
+- 重点看 Spearman，Pearson 作为补充。
+- 不报告或暗示 p-value / statistical significance。
+- 相关性只能称为描述性关联，不得称为因果关系。
+- 若计数跨 seed 已通过不变性核验，使用每类唯一计数；否则先停止并报告不一致。
+
+### 5.1 Few 支撑分层（描述性）
+
+仅在 Few=30 类中，按 `clean_kept_count` 使用固定分层：
+
+- `<=2`
+- `3–5`
+- `>=6`
+
+逐层报告类别数、clean_kept 均值、DaSC 均值、BCL v2.2 均值、delta 均值，以及三个 seed 的分组 delta。分层阈值仅用于描述性检查，不是方法阈值，不得从测试结果反向调整。
+
+同时给出每层的 class_id 清单，确保可追溯。若某层为空，明确写 N=0，不要合并分层。
+
+### 5.2 噪声流入/流出案例
+
+列出 Few 中：
+- 高 inflow / 高 outflow 的类别；
+- clean support 极低但 observed count 被流入噪声抬高的类别；
+- clean support 相对较高且 retained rate 较高的类别。
+
+每个案例同时展示 clean_count、clean_kept_count、noisy_obs_count、noisy_out_count、obs_count、DaSC/BCL 准确率均值和 delta。仅描述数据，不根据个别案例断言机制。
+
+## 6. 核心分析 C：有限的 BCL v2.2 门控背景核对
+
+这是辅助归因，不得发展成额外机制搜索。
+
+使用 gate-quality CSV 已有字段，先对每个 class 跨三个 seed 取均值，再检查 Few 和 All 两个范围内：
+
+- `v22_minus_v21_test_ema`
+- `ep160_obs_agree`
+- `ep160_obs_stable_160_180`
+- `ep160_obs_mean_beta`
+- `anchor_support_ep160`
+
+与 `delta_dasc_minus_bcl_v22` 的 Spearman 相关，并报告 n。只保留这一组预先限定的指标，不增加其他特征扫描。
+
+另外生成一个交叉分类表：
+- BCL v2.2 相对 DaSC 占优（delta<0）且 BCL v2.2 相对 v2.1 改善（v22-v21>0）；
+- BCL v2.2 相对 DaSC 占优但 v2.2 相对 v2.1 未改善；
+- DaSC 相对 BCL v2.2 占优但 v2.2 相对 v2.1 改善；
+- 其他/混合。
+
+这里的 `v22_minus_v21_test_ema` 仅表示 BCL v2.2 相对其内部 v2.1 版本的变化，不等于 BCL 相对 DaSC 的差值。二者必须严格区分。
+
+## 7. 输出文件
+
+所有新文件仅写入：
+
+`BCL_LTN/outputs/DASC_BCL_CLASSWISE_ATTRIBUTION_20261205/`
+
+至少生成：
+
+1. `data_validation.json`
+   - 输入路径、输入文件 SHA256、解析行数、键唯一性、类别覆盖、分组计数、计数恒等式、跨 seed 不变性、headline 交叉核验结果。
+2. `seed_class_paired_results.csv`
+   - 300 行，包含每个 seed/class 的 DaSC、BCL v2.2、delta 和计数/分组字段。
+3. `classwise_summary.csv`
+   - 100 行，包含每类三种子均值、标准差、delta、胜负计数、方向稳定性和支持/噪声字段。
+4. `group_summary.csv`
+   - Overall/Many/Medium/Few 的每 seed 结果、三种子 mean±sample SD 和 delta。
+5. `few_support_strata.csv`
+   - Few 的 clean_kept 三档分层汇总及 class_id。
+6. `few_noise_flow_cases.csv`
+   - Few 噪声流入/流出代表类别清单，含全部原始计数和两种方法表现。
+7. `gate_context_summary.csv`
+   - 第 6 节限定的门控背景相关性和交叉分类。
+8. `DASC_BCL_CLASSWISE_ATTRIBUTION_REPORT.md`
+   - 完整、可复核的中文报告，按“数据核验→总体差值→逐类胜负→监督支撑/噪声流向→有限门控背景→结论与局限”组织。
+9. `plots/`
+   - 最多 3 张清晰图：100 类 delta 排序图、Few 的 delta vs clean_kept_count 散点图、Few 的 delta vs inflow/outflow 图。使用 matplotlib；不要使用 seaborn。图必须由脚本生成，轴名/单位清楚。
+10. `run_manifest.json`
+    - Python 版本、依赖版本、运行命令、输入文件 SHA256、输出文件清单与 SHA256、GPU 未使用、TEST 数据未读取的声明。
+
+## 8. 实现与测试要求
+
+新增：
+- `BCL_LTN/analysis/dasc_bcl_classwise_attribution.py`
+- `BCL_LTN/tests/test_dasc_bcl_classwise_attribution.py`
+
+实现要求：
+- 可从仓库根目录执行；使用相对路径或显式 `--repo-root`，不要硬编码本机盘符。
+- 支持 `--output-dir`。
+- 不导入 torch、torchvision 或任何模型模块。
+- 不导入训练/验证脚本。
+- 解析、合并、校验、统计、报告生成分层为独立函数。
+- CSV 输出列名稳定，浮点值保留足够精度；Markdown 展示时统一保留 2–3 位小数。
+- 相关系数对常数列/缺失值要安全处理，返回 NA 并写明原因。
+- 绘图使用 matplotlib，不能依赖 seaborn。
+- 代码中明确断言输入文件只能是第 1 节列出的 5 份分析输入；不递归扫描数据目录。
+
+单元测试至少覆盖：
+1. DaSC 逐类 Markdown 表解析（100 行、100 个唯一类）。
+2. BCL 两个 CSV 的 seed/class 唯一键与 300 行检查。
+3. 两个计数恒等式的通过与失败案例。
+4. DaSC/BCL 同 seed 配对逻辑，防止 seed 错配。
+5. delta 正负、win/loss/tie 和 stable-direction 逻辑。
+6. Many/Medium/Few 分组宏平均和 ddof=1 标准差。
+7. Few 支撑分层边界：2、3、5、6 的归属。
+8. Spearman/Pearson 对常数列和缺失值的处理。
+9. 校验失败时不输出伪造的正式归因报告。
+
+## 9. 运行方式与验收
+
+完成后在 CPU 环境运行：
+
+```bash
+python -m pytest BCL_LTN/tests/test_dasc_bcl_classwise_attribution.py -q
+python BCL_LTN/analysis/dasc_bcl_classwise_attribution.py --repo-root . --output-dir BCL_LTN/outputs/DASC_BCL_CLASSWISE_ATTRIBUTION_20261205
+```
+
+验收条件：
+
+- 单测全部通过。
+- 输入核验成功：DaSC 100 行；BCL 两份 CSV 各 300 行；100 类完整覆盖；分组 35/35/30；计数恒等式成立；跨 seed 数据一致。
+- 从逐类数据重算的分组指标与官方报告在舍入误差内一致。
+- 300 行 seed-class 对照无错配，100 行 class summary 无漏类。
+- 输出文件完整，所有数字可由 CSV 复算。
+- 运行期间无 CUDA/GPU 初始化、无模型加载、无训练/评估调用。
+- 没有打开或读取任何官方 TEST 文件、图像或 truth 文件；只读取已经归档的 Markdown/CSV 结果。
+- 没有修改既有训练代码、原始结果或冻结报告。
+
+## 10. 报告结论必须遵守的解释边界
+
+最终报告必须回答三个研究问题，但只能给出证据支持的结论：
+
+1. **直接观测**：DaSC 与 BCL v2.2 哪些类别/类别组的末轮逐类准确率更高，差异是否跨 seed 稳定。
+2. **事后关联**：类别差异是否与 clean support、噪声 inflow/outflow、少量既有 gate-quality 指标相关。
+3. **不能推出的结论**：本分析不能证明某个门控或 DaSC 模块导致性能差异，也不能证明只要合并两种方法就能获得互补收益。
+
+必须在讨论中明确：
+- DaSC 与 BCL v2.2 是两套完整训练方案，网络结构、训练时长和优化协议不同。
+- DaSC 为双 PreAct ResNet-18、100 Epoch；BCL v2.2 使用不同架构/训练协议。因此跨方法结果属于系统级参照，不是单模块因果消融。
+- seed 标签匹配不代表两种方法具有相同初始化。
+- clean_kept/noisy flow 是使用 clean-label audit 得到的事后 Oracle 类别级变量，训练时不可用。
+- 三个 seed 足以观察方向稳定性，但不支持强统计显著性主张。
+- 若相关性弱或不稳定，应明确写“当前数据不支持该解释”，不得强行构造故事。
+
+**完成标准：一次有限、可复现、无 GPU、无 TEST 重访的类别级归因。分析完成后停止，不自动追加实验。**
