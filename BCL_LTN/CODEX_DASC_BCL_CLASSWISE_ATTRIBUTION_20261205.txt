@@ -49,7 +49,7 @@
 - 不得运行 DaSC 或 BCL 的训练/评估脚本。
 - 不得启动 CUDA；代码必须能在无 GPU 环境运行。
 - 不得修改 DaSC vendored upstream、BCL 核心训练代码、冻结报告、原始 CSV、原始 JSON 或既有实验结果。
-- 不得把 clean-label 派生字段用于训练或算法输入。本任务中它们仅是**事后 Oracle 诊断变量**。
+- 不得把 clean-label 派生字段用于训练或算法输入。本任务中它们仅是**事后 Oracle 诊断变量**。绝对计数 `clean_kept_count` 与长尾类频 `clean_count` 天然相关，解释时必须同时查看 `clean_retention_rate`，并结合 Many/Medium/Few 分组；不得把绝对计数相关性单独解释成独立监督效应。
 - 不得做显著性检验、因果宣称或用三个 seed 伪装成 300 个独立实验。
 - 不得为追求结论而进行无边界的相关性/特征扫描。
 
@@ -176,7 +176,7 @@ net_count_shift = (obs_count - clean_count) / clean_count
 - 明确报告每个相关系数的类别数 n。
 - 重点看 Spearman，Pearson 作为补充。
 - 不报告或暗示 p-value / statistical significance。
-- 相关性只能称为描述性关联，不得称为因果关系。
+- 相关性只能称为描述性关联，不得称为因果关系。绝对 clean support 与 clean_count 受长尾频次共同影响，必须结合 retention rate 和组内结果解释。
 - 若计数跨 seed 已通过不变性核验，使用每类唯一计数；否则先停止并报告不一致。
 
 ### 5.1 Few 支撑分层（描述性）
@@ -249,7 +249,7 @@ net_count_shift = (obs_count - clean_count) / clean_count
 9. `plots/`
    - 最多 3 张清晰图：100 类 delta 排序图、Few 的 delta vs clean_kept_count 散点图、Few 的 delta vs inflow/outflow 图。使用 matplotlib；不要使用 seaborn。图必须由脚本生成，轴名/单位清楚。
 10. `run_manifest.json`
-    - Python 版本、依赖版本、运行命令、输入文件 SHA256、输出文件清单与 SHA256、GPU 未使用、TEST 数据未读取的声明。
+    - Python 版本、依赖版本、运行命令、输入文件 SHA256、输出文件清单与 SHA256、GPU 未使用，以及“未打开原始官方 TEST 数据文件/图像，仅读取归档 TEST 指标表”的声明。
 
 ## 8. 实现与测试要求
 
@@ -296,7 +296,7 @@ python BCL_LTN/analysis/dasc_bcl_classwise_attribution.py --repo-root . --output
 - 300 行 seed-class 对照无错配，100 行 class summary 无漏类。
 - 输出文件完整，所有数字可由 CSV 复算。
 - 运行期间无 CUDA/GPU 初始化、无模型加载、无训练/评估调用。
-- 没有打开或读取任何官方 TEST 文件、图像或 truth 文件；只读取已经归档的 Markdown/CSV 结果。
+- 没有打开或读取任何原始官方 TEST 数据文件/图像，也没有读取 truth 文件；只读取已经归档、包含既有 TEST 指标的 Markdown/CSV 结果。
 - 没有修改既有训练代码、原始结果或冻结报告。
 
 ## 10. 报告结论必须遵守的解释边界
