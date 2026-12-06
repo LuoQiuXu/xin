@@ -1,0 +1,142 @@
+LTNLL BENCHMARK AUDIT — CODEX TASK
+Date: 2026-12-06
+Repository: LuoQiuXu/xin
+Target branch: research/ntc-bcl-ltnll-benchmark-plan-20261206
+Base branch: research/ntc-bcl-g2-stage1-baselines-and-10n-20261206
+
+READ FIRST:
+BCL_LTN/LTNLL_BENCHMARK_COMPARISON_PLAN.md
+
+TASK TYPE:
+Read-only benchmark consolidation + external baseline feasibility audit.
+This task does NOT authorize GPU training.
+
+GOAL:
+Use existing, verified artifacts to establish the current comparative position of G2. Produce a reproducible status report and CSV. Determine whether IBC is a valid next external baseline under the fixed CIFAR-100N-LT protocol and the available 8-GB GPU.
+
+HARD FREEZE / DO NOT:
+1. Do not modify G2, R2, v2.1, v2.2, estimator, loss, gate, optimizer, schedule, model or dataset construction code.
+2. Do not run any training, GPU smoke, benchmark or test inference in this task.
+3. Do not rerun Original BCL, G2 or DaSC.
+4. Do not open official CIFAR-100N or CIFAR-10N TEST data for existing runs.
+5. Do not read truth/ during training or use clean labels, noise masks or transition matrices for training, selection, checkpoint choice or hyperparameter tuning.
+6. Do not change batch size, architecture, number of networks/heads or method components to make an external method fit.
+7. Do not copy third-party source code into the project repository. Keep external source inspection in a temporary/read-only location.
+8. Do not claim SOTA or statistical significance from three seeds.
+
+PART A — AUDIT EXISTING CIFAR-100N-LT RESULTS
+
+Read and validate:
+- BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/G2_VS_ORIGINAL_BCL_CIFAR100N_3SEED_REPORT.md
+- BCL_LTN/audit_g2_original_bcl_paired_3seed.py
+- BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/ (only tracked summary/audit files; do not access TEST data or truth/)
+- DaSC report on branch research/dasc-bcl-classwise-attribution-20261205:
+  BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_CIFAR100N_IF100_3SEED_REPORT.md
+  URL:
+  https://github.com/LuoQiuXu/xin/blob/research/dasc-bcl-classwise-attribution-20261205/BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_CIFAR100N_IF100_3SEED_REPORT.md
+- DaSC classwise report on the same branch:
+  BCL_LTN/outputs/DASC_BCL_CLASSWISE_ATTRIBUTION_20261205/DASC_BCL_CLASSWISE_ATTRIBUTION_REPORT.md
+
+Requirements:
+1. Preserve the existing Original BCL vs G2 Student paired results and G2 EMA as secondary.
+2. Label DaSC as a same-data but not compute/architecture-matched external method. DaSC uses two PreAct ResNet-18 networks and four inference-logit paths; G2 primary is a single Student model.
+3. State that the existing DaSC classwise attribution compares DaSC with BCL v2.2 EMA, NOT final G2. Do not relabel it.
+4. If final G2 per-class metrics already exist in archived JSON/CSV, aggregate them offline. If not, mark per-class G2 comparison unavailable. Never reopen TEST to reconstruct it.
+5. Compute descriptive DaSC-minus-G2 seed-indexed deltas only. Explicitly state that DaSC and G2 use independent initializations; do not call this a paired-initialization test.
+6. Record the DaSC paper's 44.59% CIFAR-100N result as a published reference only, noting the paper's best-epoch/test-during-training convention differs from the local final-epoch/test-once reproduction.
+
+PART B — AUDIT CIFAR-10N-LT RUN STATUS
+
+Inspect:
+- BCL_LTN/prepare_cifar10n_lt.py
+- BCL_LTN/train_cifar10n_lt.py
+- BCL_LTN/run_cifar10n_lt_p2.py
+- BCL_LTN/audit_cifar10n_lt_4arm_3seed.py
+
+Check local paths:
+- BCL_LTN/outputs/cifar10n_lt_if100_worse_data_20261206/cifar10n_worse/manifest.json
+- BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/cifar10n_lt_smokes/
+- BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/cifar10n_lt_runs/
+
+For each of four arms (original_bcl, v2_1, v2_2, g2) and seeds 42/43/44, report whether:
+- data manifest exists and hashes match;
+- smoke receipt exists and passed;
+- run_summary.json exists;
+- final_test_metrics.json exists;
+- 200 epochs and 9,800 optimizer updates are recorded;
+- official_test_opens == 1;
+- official_test_denied == 0;
+- truth_denied == 0;
+- per-seed shared initialization SHA is identical across the four arms.
+
+If all 12 formal runs are complete and valid, run only the JSON-only audit script. It is designed not to open TEST data or model checkpoints. If any runs are missing, incomplete or invalid, report exact missing items and stop. Do not launch formal runs.
+
+PART C — IBC UPSTREAM READ-ONLY FEASIBILITY AUDIT
+
+Pin source to:
+https://github.com/yhli-ml/IBC
+Commit:
+9d0ba0ecaf9fe3f55e32ceb4748292513bc507dc
+
+Inspect at minimum:
+- README.md
+- Train_longtailed_noisy_cifar.py
+- utils/dataloader_cifar.py
+- model definition and feature pretraining entry/checkpoint metadata
+- all call sites of clean_targets, clean_label, test loader, best_acc/best_epoch, AUC meter, noise_file, imb_file, real_img_num_list and class-group construction.
+
+Report the following:
+
+1. Dataset adaptation:
+   - Can IBC consume the exact fixed CIFAR-100N-LT indices and observed human labels?
+   - Its current CIFAR loader constructs a long-tail subset and injects synthetic noise. Identify the exact code paths that must be replaced by fixed indices + observed_labels.
+   - Determine whether the class-frequency statistics used by the method can be calculated from observed labels without clean-label access.
+
+2. Truth isolation:
+   - Identify every use of clean_targets/clean labels.
+   - The upstream loader uses clean labels for AUC/clean-vs-noisy diagnostics. These must not run during training under our protocol.
+   - Separate training-time code from offline-only diagnostics. No clean-label read may affect sample selection, loss, pseudo-labels, class grouping, model selection or stopping.
+   - If a clean-label diagnostic is required, schedule it only after training in an isolated offline audit.
+
+3. TEST protocol:
+   - The upstream script evaluates TEST during training and selects best_acc/best_epoch.
+   - Propose a final-epoch, single-use TEST adaptation. Do not implement it in this task.
+   - Record that this changes the evaluation convention relative to the upstream paper/code.
+
+4. Model and compute:
+   - Preserve two co-teaching networks and three shot-specific classifier heads per network.
+   - Record MoCo pretraining requirements, checkpoint provenance and possible data overlap.
+   - Assess likely memory pressure for the current RTX 5070 Laptop 8-GB GPU from the actual code path. Do not run a GPU smoke.
+   - If feasibility is uncertain, say so. Do not estimate exact peak memory without measurement.
+
+5. Reproduction decision:
+   - GO only if fixed-data adaptation, no-truth training, final-only TEST evaluation and checkpoint provenance can all be enforced.
+   - NO-GO if any of these cannot be enforced without changing the method.
+   - Do not train IBC in this task.
+
+PART D — LITERATURE VALIDITY CHECK
+
+Use these classifications in the status report:
+- IBC (ICCV 2025): official code; synthetic CIFAR-100 IF=100, noise ratio 0.5; 41.96% published Overall and 64.27/42.05/19.53 Many/Medium/Few in its partition ablation. Not a CIFAR-100N result.
+- SoREL (CVPR 2026 Findings): synthetic CIFAR-100 IF=100, symmetric NR=0.4/0.6 gives 45.03/36.34; asymmetric NR=0.4 gives 35.69. Real-world datasets are Food-101N and Animal-10N, not CIFAR-100N. Do not mix these rows with human CIFAR-100N.
+- CARE (ICML 2026): VLM/CLIP-based class-adaptive consensus; official code; repository recommends 24-GB GPU. Literature-only under the current no-VLM/8-GB constraints.
+- Fairness Regularizer (AAAI 2026): synthetic CIFAR-10/100 and Clothing1M; no CIFAR-100N result. Its FR(G2) means a two-group split, not our G2 method.
+- RoLT: the publisher page for the 2026 FCS article contains a formal retraction notice. Exclude it from the valid primary-baseline list.
+- DaSC: direct real CIFAR-100N-LT comparator, already reproduced for three seeds.
+
+PART E — OUTPUTS
+
+Create:
+1. BCL_LTN/outputs/LTNLL_BENCHMARK_COMPARISON_20261206/LTNLL_BENCHMARK_STATUS_REPORT.md
+2. BCL_LTN/outputs/LTNLL_BENCHMARK_COMPARISON_20261206/LTNLL_BENCHMARK_MASTER.csv
+3. BCL_LTN/outputs/LTNLL_BENCHMARK_COMPARISON_20261206/IBC_CIFAR100N_ADAPTATION_FEASIBILITY.md
+
+The master CSV must have explicit columns for:
+dataset, method, evidence_type (same_protocol_reproduction / published_reference / pending), noise_type, noise_rate, imbalance_ratio, train_count, seeds, backbone, inference_ensemble, eval_convention, overall_mean, overall_std, many_mean, many_std, medium_mean, medium_std, few_mean, few_std, worst_class, dead_classes, compute_notes, comparability_notes, source_path_or_url.
+
+Do not invent missing metrics. Leave unavailable values blank and explain why in the report.
+
+Only commit small text/CSV summary artifacts if they contain no raw data, checkpoints, logs, test predictions or truth. Do not commit third-party source code or generated binaries.
+
+FINAL RESPONSE:
+Summarize current competitive position, CIFAR-10N-LT run status, IBC feasibility decision, files created, and any blockers. Make no new training recommendation until the audit is complete.
