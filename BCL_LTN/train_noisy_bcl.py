@@ -42,6 +42,12 @@ NOISE_ARRAYS = {
     "clean_labels": "cifar100lt_if100_clean_seed42.npy",
     "is_noisy": "cifar100lt_if100_is_noisy_seed42.npy",
 }
+ALLOWED_SEEDS = (42, 43, 44)
+EXPECTED_PAIRED_INIT_SHA256 = {
+    42: "11c52fe9e2b082b0c36ef025f19ae2d963dbc19c456e0d5aa17aac14fffdf440",
+    43: "e0331cf2eb7aefbe71f69258d252995f4fab6d880e63c95b841c56a6d47546c6",
+    44: "5571242b5af0162a235f65e0a28bb7a415173a72ea3963cc2cd2df1c5a95164f",
+}
 DEFAULT_FORMAL_SMOKE_REPORT = Path("BCL_LTN/outputs/BCL_sym04_seed42_smoke/smoke_report.json")
 REGIMES = ("sym02", "sym04", "sym06", "asym04_coarse_cycle", "cifar100n_real")
 DEFAULT_STAGE1_DATA_ROOT = Path("BCL_LTN/outputs/ntc_bcl_v2_stage1_data_20261126")
@@ -314,6 +320,8 @@ def verify_smoke_receipt(path: Path, environment: dict) -> dict:
                 "gpu", "torch", "cuda", "cudnn", "batch_size", "precision", "amp", "tf32"):
         if smoke.get(key) != environment[key]:
             raise RuntimeError(f"Smoke-to-formal provenance mismatch: {key}")
+    if "seed" in environment and smoke.get("seed") != environment["seed"]:
+        raise RuntimeError("Smoke-to-formal provenance mismatch: seed")
     if (smoke.get("passed") is not True or smoke.get("optimizer_updates") != 1
             or smoke.get("backbone_input_shape") != [3 * BATCH_SIZE, 3, 32, 32]
             or smoke.get("missing_gradients") != 0 or smoke.get("nonfinite_gradients") != 0
@@ -401,7 +409,25 @@ def write_train_diagnostics_csv(path: Path, diagnostics):
                                  noisy["memorization_rate_percent"]))
 
 
+def generate_initial_model_state(seed: int):
+    set_seed(seed)
+    template = BCLCIFARModel()
+    initial_state = {k: v.detach().cpu().clone() for k, v in template.state_dict().items()}
+    del template
+    initial_hash = state_dict_sha256(initial_state)
+    expected = EXPECTED_PAIRED_INIT_SHA256.get(int(seed))
+    if expected is not None and initial_hash != expected:
+        raise RuntimeError(
+            f"Generated initial state SHA256 {initial_hash} for seed {seed} "
+            f"does not match paired baseline SHA256 {expected}"
+        )
+    return initial_state, initial_hash
+
+
 def train(args):
+    seed = int(args.seed)
+    if seed not in ALLOWED_SEEDS:
+        raise ValueError(f"seed must be one of {ALLOWED_SEEDS}, got {seed}")
     data_root = args.data_root.expanduser().resolve()
     indices_path = args.indices_file.expanduser().resolve()
     noise_dir = args.noise_dir.expanduser().resolve()
@@ -453,7 +479,7 @@ def train(args):
     torch.cuda.set_device(device)
     torch.set_default_dtype(torch.float32)
     torch.set_float32_matmul_precision("highest")
-    set_seed(42)
+    set_seed(seed)
     amp = torch.is_autocast_enabled("cuda")
     tf32 = torch.backends.cuda.matmul.allow_tf32 or torch.backends.cudnn.allow_tf32
     if amp or tf32 or args.num_workers != 0:
@@ -467,7 +493,7 @@ def train(args):
         "cuda": torch.version.cuda, "cudnn": torch.backends.cudnn.version(), "device": str(device),
         "gpu": torch.cuda.get_device_name(device), "gpu_total_memory_bytes": int(total_memory),
         "gpu_free_before_model_bytes": int(free_memory), "amp": bool(amp), "tf32": bool(tf32),
-        "seed": 42, "precision": "fp32", "batch_size": BATCH_SIZE,
+        "seed": seed, "precision": "fp32", "batch_size": BATCH_SIZE,
         "epochs": EPOCHS, "indices_sha256": manifest["indices_sha256"],
         "noisy_labels_sha256": manifest["noisy_labels_sha256"],
         "noise_manifest_sha256": manifest_sha256,
@@ -486,19 +512,15 @@ def train(args):
         writer.writerows((i, int(clean_counts[i]), int(observed_counts[i])) for i in range(100))
 
     # One initialization generated exactly as the original BCL entry point.
-    set_seed(42)
-    template = BCLCIFARModel()
-    initial_state = {k: v.detach().cpu().clone() for k, v in template.state_dict().items()}
-    del template
-    initial_hash = state_dict_sha256(initial_state)
+    initial_state, initial_hash = generate_initial_model_state(seed)
     if smoke is not None:
         if smoke.get("initial_model_state_sha256") != initial_hash:
             raise RuntimeError("The formal initial state differs from the validated Smoke state")
-        initial_path = output_root / "init_seed42.pth"
+        initial_path = output_root / f"init_seed{seed}.pth"
         with initial_path.open("xb") as stream:
-            torch.save({"model_state": initial_state, "seed": 42,
+            torch.save({"model_state": initial_state, "seed": seed,
                         "model_state_sha256": initial_hash}, stream)
-        initial_state = load_initial_model_state(initial_path, expected_seed=42, expected_sha256=initial_hash)
+        initial_state = load_initial_model_state(initial_path, expected_seed=seed, expected_sha256=initial_hash)
 
     model = BCLCIFARModel()
     model.load_state_dict(initial_state, strict=True)
@@ -515,14 +537,14 @@ def train(args):
     )
 
     generator = torch.Generator()
-    generator.manual_seed(42)
+    generator.manual_seed(seed)
     loader = DataLoader(
         train_set, batch_size=BATCH_SIZE, shuffle=True, num_workers=args.num_workers,
         pin_memory=(device.type == "cuda"), drop_last=False,
         generator=generator, worker_init_fn=seed_worker,
     )
     if args.smoke_only:
-        epoch_seed = epoch_seed_for(42, 0)
+        epoch_seed = epoch_seed_for(seed, 0)
         set_seed(epoch_seed)
         generator.manual_seed(epoch_seed)
         model.train()
@@ -561,7 +583,7 @@ def train(args):
         print(json.dumps(receipt, indent=2))
         return receipt
 
-    run_name = f"BCL_{args.regime}_seed42" if args.regime else "BCL_sym04_seed42"
+    run_name = f"BCL_{args.regime}_seed{seed}" if args.regime else f"BCL_sym04_seed{seed}"
     run_dir = output_root / run_name
     if run_dir.exists():
         raise FileExistsError(f"Refusing to overwrite run directory: {run_dir}")
@@ -577,7 +599,7 @@ def train(args):
 
     for epoch_index in range(EPOCHS):
         epoch = epoch_index + 1
-        epoch_seed = epoch_seed_for(42, epoch_index)
+        epoch_seed = epoch_seed_for(seed, epoch_index)
         set_seed(epoch_seed)
         generator.manual_seed(epoch_seed)
         lr = learning_rate_for_epoch(epoch_index)
@@ -640,7 +662,7 @@ def train(args):
                          if epoch in (160, 180) else f"epoch_{epoch:03d}.pth")
             ckpt_path = checkpoint_dir / ckpt_name
             checkpoint = {
-                "epoch": epoch, "seed": 42, "model_state": model.state_dict(),
+                "epoch": epoch, "seed": seed, "model_state": model.state_dict(),
                 "optimizer_state": optimizer.state_dict(),
                 "model_state_sha256": state_dict_sha256(model.state_dict()),
                 "rng_state": {"python": random.getstate(), "numpy": np.random.get_state(),
@@ -853,6 +875,7 @@ def parse_args(argv=None):
     p.add_argument("--indices-file", type=Path, required=True)
     p.add_argument("--noise-dir", type=Path, default=Path("BCL_LTN/data"))
     p.add_argument("--regime", choices=REGIMES, default=None)
+    p.add_argument("--seed", type=int, choices=ALLOWED_SEEDS, default=42)
     p.add_argument("--stage1-data-root", type=Path, default=DEFAULT_STAGE1_DATA_ROOT)
     p.add_argument("--output-root", type=Path, default=Path("BCL_LTN/outputs/BCL_sym04_seed42"))
     p.add_argument("--num-workers", type=int, default=0)
