@@ -1,9 +1,9 @@
 # LTNLL Benchmark Comparison Plan
 
 **Date:** 2026-12-06  
-**Repository:** \`LuoQiuXu/xin\`  
-**Planning branch:** \`research/ntc-bcl-ltnll-benchmark-plan-20261206\`  
-**Base branch:** \`research/ntc-bcl-g2-stage1-baselines-and-10n-20261206\`
+**Repository:** `LuoQiuXu/xin`  
+**Planning branch:** `research/ntc-bcl-ltnll-benchmark-plan-20261206`  
+**Base branch:** `research/ntc-bcl-g2-stage1-baselines-and-10n-20261206`
 
 ## 1. Purpose and decision to be made
 
@@ -22,7 +22,7 @@ This plan evaluates whether the frozen G2 method is competitive with representat
 
 The report below is already present on the base branch:
 
-- \`BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/G2_VS_ORIGINAL_BCL_CIFAR100N_3SEED_REPORT.md\`
+- `BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/G2_VS_ORIGINAL_BCL_CIFAR100N_3SEED_REPORT.md`
 
 Protocol: CIFAR-100N real human labels, IF=100, 10,847 fixed training samples, seeds 42/43/44. The primary comparison is Student vs Student; G2 EMA is secondary because Original BCL has no EMA teacher.
 
@@ -47,8 +47,8 @@ Interpretation: G2 clearly improves Overall, Many and Medium over the matched BC
 
 The three-seed report is archived on:
 
-- Branch: \`research/dasc-bcl-classwise-attribution-20261205\`
-- File: \`BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_CIFAR100N_IF100_3SEED_REPORT.md\`
+- Branch: `research/dasc-bcl-classwise-attribution-20261205`
+- File: `BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_CIFAR100N_IF100_3SEED_REPORT.md`
 - [GitHub report](https://github.com/LuoQiuXu/xin/blob/research/dasc-bcl-classwise-attribution-20261205/BCL_LTN/outputs/G2_EXTERNAL_VALIDATION_20261204/DaSC_CIFAR100N_IF100_3SEED_REPORT.md)
 
 The local DaSC reproduction uses the same fixed CIFAR-100N-LT training subset and observed labels, but it is **not compute- or architecture-matched** to G2. DaSC uses two PreAct ResNet-18 networks and four inference-logit paths; G2's primary result is a single Student model. DaSC is trained for 100 epochs; G2 uses the 200-epoch BCL-derived schedule. Treat this as a same-data external method comparison, not a controlled equal-compute experiment.
@@ -119,7 +119,7 @@ These are author-reported literature values with the paper's own evaluation conv
 IBC is the strongest next candidate because it is a recent ICCV LTNLL method with official public code and a CIFAR-100 IF=100, noise-ratio-0.5 benchmark. Pin the upstream source to commit:
 
 - Repository: https://github.com/yhli-ml/IBC
-- Commit: \`9d0ba0ecaf9fe3f55e32ceb4748292513bc507dc\`
+- Commit: `9d0ba0ecaf9fe3f55e32ceb4748292513bc507dc`
 
 Do not start training until all of the following are verified:
 
@@ -136,12 +136,12 @@ If any of these requirements cannot be satisfied, retain IBC as a literature-onl
 
 The base branch already contains the CIFAR-10N-LT preparation, trainer, sequential runner and JSON-only audit:
 
-- \`BCL_LTN/prepare_cifar10n_lt.py\`
-- \`BCL_LTN/train_cifar10n_lt.py\`
-- \`BCL_LTN/run_cifar10n_lt_p2.py\`
-- \`BCL_LTN/audit_cifar10n_lt_4arm_3seed.py\`
+- `BCL_LTN/prepare_cifar10n_lt.py`
+- `BCL_LTN/train_cifar10n_lt.py`
+- `BCL_LTN/run_cifar10n_lt_p2.py`
+- `BCL_LTN/audit_cifar10n_lt_4arm_3seed.py`
 
-The frozen design is CIFAR-10N \`worse_label\`, IF=100, N=12,406, K=10, with four arms (Original BCL, v2.1, v2.2, G2), seeds 42/43/44, 200 epochs and 9,800 optimizer updates per run. The runner is sequential, checks shared initialization hashes, enforces one TEST open after training and blocks training-time access to the offline truth directory.
+The frozen design is CIFAR-10N `worse_label`, IF=100, N=12,406, K=10, with four arms (Original BCL, v2.1, v2.2, G2), seeds 42/43/44, 200 epochs and 9,800 optimizer updates per run. The runner is sequential, checks shared initialization hashes, enforces one TEST open after training and blocks training-time access to the offline truth directory.
 
 **Important:** The current tracked branch contains the runner and audit code but does not show a completed formal CIFAR-10N-LT result directory. Codex must inspect the local workspace for existing manifests, smoke receipts and run summaries before deciding whether anything is missing. Do not assume the runs have not happened merely because outputs are gitignored or untracked.
 
