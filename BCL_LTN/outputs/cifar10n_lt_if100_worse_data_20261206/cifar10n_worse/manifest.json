@@ -1,0 +1,86 @@
+{
+  "protocol": "CIFAR-10N-LT IF=100 deterministic TRAIN subset; worse_label observed only",
+  "dataset": "cifar10n_lt",
+  "regime": "cifar10n_worse",
+  "human_label_key": "worse_label",
+  "num_classes": 10,
+  "num_samples": 12406,
+  "imbalance_factor": 100,
+  "split_seed": 0,
+  "class_names": [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck"
+  ],
+  "clean_class_counts_schedule": [
+    5000,
+    2997,
+    1796,
+    1077,
+    645,
+    387,
+    232,
+    139,
+    83,
+    50
+  ],
+  "observed_class_counts": [
+    3595,
+    2251,
+    1728,
+    902,
+    643,
+    763,
+    474,
+    426,
+    622,
+    1002
+  ],
+  "metric_groups": {
+    "Many": [
+      0,
+      1,
+      2
+    ],
+    "Medium": [
+      3,
+      4,
+      5,
+      6
+    ],
+    "Few": [
+      7,
+      8,
+      9
+    ]
+  },
+  "metric_groups_policy": "rank_quantile_k10_reporting_only: top-3 / middle-4 / bottom-3 predeclared by clean LT count order for evaluation reporting only; never modifies any loss, gate, prior, estimator, or sample weight.",
+  "indices_file": "cifar10n_lt_if100_train_indices_seed0.npy",
+  "indices_sha256": "a43767aca273a4489e38a54907f27fe3a0b2c3779d02abd84a2c3a590fe1071f",
+  "observed_labels_file": "observed_labels.npy",
+  "observed_labels_sha256": "ceb4543a6bba8382b0683e2d6da4c3a67ed3a3844c4cd13b899ac884ff4b2fec",
+  "human_pt_sha256": "873e69c39cb9b5e97fb6bae2d60bb59b38a5cbc31d2b868f7903dcb2b9dd2310",
+  "train_source_sha256": {
+    "data_batch_1": "54636561a3ce25bd3e19253c6b0d8538147b0ae398331ac4a2d86c6d987368cd",
+    "data_batch_2": "766b2cef9fbc745cf056b3152224f7cf77163b330ea9a15f9392beb8b89bc5a8",
+    "data_batch_3": "0f00d98ebfb30b3ec0ad19f9756dc2630b89003e10525f5e148445e82aa6a1f9",
+    "data_batch_4": "3f7bb240661948b8f4d53e36ec720d8306f5668bd0071dcb4e6c947f78e9682b",
+    "data_batch_5": "d91802434d8376bbaeeadf58a737e3a1b12ac839077e931237e0dcd43adcb154",
+    "batches.meta": "f962466ef690d46b226450fb9aadc74ba4bc64a76aa526b5827fe4bc5c7125cb"
+  },
+  "full_dataset_noise_rates": {
+    "worse_label": 0.40208,
+    "aggre_label": 0.0901,
+    "random_label1": 0.17234,
+    "random_label2": 0.18122,
+    "random_label3": 0.1764
+  },
+  "training_access_policy": "Training may load observed_labels.npy only; truth/ is offline evaluation only."
+}

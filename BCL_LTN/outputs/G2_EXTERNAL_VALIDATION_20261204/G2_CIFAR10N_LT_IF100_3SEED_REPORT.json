@@ -1,0 +1,2362 @@
+{
+  "benchmark": "CIFAR-10N-LT IF=100 (worse_label, N=12,406, K=10)",
+  "class_names": [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck"
+  ],
+  "manifest_sha256_inputs": {
+    "indices_sha256": "a43767aca273a4489e38a54907f27fe3a0b2c3779d02abd84a2c3a590fe1071f",
+    "observed_labels_sha256": "ceb4543a6bba8382b0683e2d6da4c3a67ed3a3844c4cd13b899ac884ff4b2fec",
+    "human_pt_sha256": "873e69c39cb9b5e97fb6bae2d60bb59b38a5cbc31d2b868f7903dcb2b9dd2310",
+    "full_worse_noise_rate": 0.40208
+  },
+  "metric_groups_policy": "rank_quantile_k10_reporting_only (top-3 Many / mid-4 Medium / bottom-3 Few)",
+  "all_provenance_valid": true,
+  "init_match_by_seed": {
+    "42": true,
+    "43": true,
+    "44": true
+  },
+  "seed_init_hashes": {
+    "42": {
+      "original_bcl": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352",
+      "v2_1": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352",
+      "v2_2": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352",
+      "g2": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352"
+    },
+    "43": {
+      "original_bcl": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd",
+      "v2_1": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd",
+      "v2_2": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd",
+      "g2": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd"
+    },
+    "44": {
+      "original_bcl": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935",
+      "v2_1": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935",
+      "v2_2": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935",
+      "g2": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935"
+    }
+  },
+  "runs_by_arm": {
+    "original_bcl": [
+      {
+        "arm": "original_bcl",
+        "label": "Original BCL",
+        "seed": 42,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\original_bcl_seed42",
+        "init_state_sha256": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 6047.754267600016,
+        "student": {
+          "Overall": 68.95,
+          "Many": 63.699999999999996,
+          "Medium": 65.675,
+          "Few": 78.56666666666666,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            64.2,
+            59.8,
+            67.1,
+            54.7,
+            62.7,
+            63.8,
+            81.5,
+            79.0,
+            80.5,
+            76.2
+          ],
+          "train_noisy_mem_overall": 28.92747701736466,
+          "train_clean_acc_overall": 79.32365863400346
+        },
+        "ema_teacher": null,
+        "final_prior_kl": null,
+        "final_row_tv": null
+      },
+      {
+        "arm": "original_bcl",
+        "label": "Original BCL",
+        "seed": 43,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\original_bcl_seed43",
+        "init_state_sha256": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 5960.165134600014,
+        "student": {
+          "Overall": 68.16,
+          "Many": 62.133333333333326,
+          "Medium": 65.05,
+          "Few": 78.33333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            63.3,
+            57.9,
+            65.2,
+            49.1,
+            60.9,
+            68.6,
+            81.6,
+            75.1,
+            80.5,
+            79.4
+          ],
+          "train_noisy_mem_overall": 29.51991828396323,
+          "train_clean_acc_overall": 78.23192650778857
+        },
+        "ema_teacher": null,
+        "final_prior_kl": null,
+        "final_row_tv": null
+      },
+      {
+        "arm": "original_bcl",
+        "label": "Original BCL",
+        "seed": 44,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\original_bcl_seed44",
+        "init_state_sha256": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 7496.044369599957,
+        "student": {
+          "Overall": 67.4,
+          "Many": 60.73333333333333,
+          "Medium": 63.875,
+          "Few": 78.76666666666667,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            62.4,
+            53.4,
+            66.4,
+            49.5,
+            59.7,
+            66.2,
+            80.1,
+            80.9,
+            80.9,
+            74.5
+          ],
+          "train_noisy_mem_overall": 29.785495403472932,
+          "train_clean_acc_overall": 79.00412727998935
+        },
+        "ema_teacher": null,
+        "final_prior_kl": null,
+        "final_row_tv": null
+      }
+    ],
+    "v2_1": [
+      {
+        "arm": "v2_1",
+        "label": "v2.1 (Estimator-only)",
+        "seed": 42,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\v2_1_seed42",
+        "init_state_sha256": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 7020.213848100044,
+        "student": {
+          "Overall": 70.54,
+          "Many": 73.53333333333333,
+          "Medium": 67.65,
+          "Few": 71.39999999999999,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            59.0,
+            91.5,
+            70.1,
+            50.6,
+            64.0,
+            70.9,
+            85.1,
+            82.2,
+            76.5,
+            55.5
+          ],
+          "train_noisy_mem_overall": 21.940755873340144,
+          "train_clean_acc_overall": 84.52935694315005
+        },
+        "ema_teacher": {
+          "Overall": 70.38,
+          "Many": 73.8,
+          "Medium": 66.975,
+          "Few": 71.50000000000001,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            59.1,
+            91.8,
+            70.5,
+            50.1,
+            63.3,
+            70.1,
+            84.4,
+            82.9,
+            76.7,
+            54.9
+          ],
+          "train_noisy_mem_overall": 21.92032686414709,
+          "train_clean_acc_overall": 84.74237784582613
+        },
+        "final_prior_kl": 0.0754496783120128,
+        "final_row_tv": 0.12985866526457326
+      },
+      {
+        "arm": "v2_1",
+        "label": "v2.1 (Estimator-only)",
+        "seed": 43,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\v2_1_seed43",
+        "init_state_sha256": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 7867.941594200034,
+        "student": {
+          "Overall": 69.75,
+          "Many": 72.23333333333333,
+          "Medium": 65.35,
+          "Few": 73.13333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            59.4,
+            84.2,
+            73.1,
+            49.8,
+            61.4,
+            67.8,
+            82.4,
+            77.8,
+            77.3,
+            64.3
+          ],
+          "train_noisy_mem_overall": 22.471910112359552,
+          "train_clean_acc_overall": 84.14325655704965
+        },
+        "ema_teacher": {
+          "Overall": 69.85,
+          "Many": 72.10000000000001,
+          "Medium": 65.95,
+          "Few": 72.8,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            59.6,
+            84.8,
+            71.9,
+            49.0,
+            63.0,
+            69.3,
+            82.5,
+            77.9,
+            77.3,
+            63.2
+          ],
+          "train_noisy_mem_overall": 22.349336057201224,
+          "train_clean_acc_overall": 83.86366662228731
+        },
+        "final_prior_kl": 0.07695378102592292,
+        "final_row_tv": 0.1403207790989322
+      },
+      {
+        "arm": "v2_1",
+        "label": "v2.1 (Estimator-only)",
+        "seed": 44,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\v2_1_seed44",
+        "init_state_sha256": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 7391.386535200058,
+        "student": {
+          "Overall": 67.75,
+          "Many": 73.66666666666667,
+          "Medium": 67.6,
+          "Few": 62.03333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            57.5,
+            96.7,
+            66.8,
+            52.5,
+            62.1,
+            72.4,
+            83.4,
+            80.1,
+            78.1,
+            27.9
+          ],
+          "train_noisy_mem_overall": 20.44943820224719,
+          "train_clean_acc_overall": 83.73052855811477
+        },
+        "ema_teacher": {
+          "Overall": 67.6,
+          "Many": 73.83333333333333,
+          "Medium": 67.2,
+          "Few": 61.900000000000006,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            57.7,
+            96.7,
+            67.1,
+            53.2,
+            61.2,
+            71.9,
+            82.5,
+            80.3,
+            78.0,
+            27.4
+          ],
+          "train_noisy_mem_overall": 20.34729315628192,
+          "train_clean_acc_overall": 83.87698042870457
+        },
+        "final_prior_kl": 0.08362082209615831,
+        "final_row_tv": 0.1547339502147048
+      }
+    ],
+    "v2_2": [
+      {
+        "arm": "v2_2",
+        "label": "v2.2 (Stabilized)",
+        "seed": 42,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\v2_2_seed42",
+        "init_state_sha256": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 8096.59929610003,
+        "student": {
+          "Overall": 67.87,
+          "Many": 76.96666666666665,
+          "Medium": 67.35,
+          "Few": 59.466666666666676,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            61.6,
+            98.6,
+            70.7,
+            50.3,
+            62.3,
+            72.0,
+            84.8,
+            83.9,
+            79.2,
+            15.3
+          ],
+          "train_noisy_mem_overall": 19.448416751787537,
+          "train_clean_acc_overall": 85.34149913460259
+        },
+        "ema_teacher": {
+          "Overall": 67.6,
+          "Many": 77.86666666666666,
+          "Medium": 66.55,
+          "Few": 58.73333333333334,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            61.9,
+            98.8,
+            72.9,
+            50.8,
+            60.5,
+            72.3,
+            82.6,
+            83.6,
+            78.2,
+            14.4
+          ],
+          "train_noisy_mem_overall": 19.489274770173648,
+          "train_clean_acc_overall": 85.3947543602716
+        },
+        "final_prior_kl": 0.0754496783120128,
+        "final_row_tv": 0.12985866526457326
+      },
+      {
+        "arm": "v2_2",
+        "label": "v2.2 (Stabilized)",
+        "seed": 43,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\v2_2_seed43",
+        "init_state_sha256": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 7846.077652800013,
+        "student": {
+          "Overall": 66.52,
+          "Many": 77.66666666666667,
+          "Medium": 63.125,
+          "Few": 59.9,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            60.9,
+            97.6,
+            74.5,
+            49.8,
+            51.0,
+            68.3,
+            83.4,
+            81.2,
+            82.0,
+            16.5
+          ],
+          "train_noisy_mem_overall": 18.998978549540347,
+          "train_clean_acc_overall": 85.23498868326455
+        },
+        "ema_teacher": {
+          "Overall": 66.23,
+          "Many": 77.9,
+          "Medium": 62.55,
+          "Few": 59.46666666666666,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            61.7,
+            97.6,
+            74.4,
+            48.8,
+            48.4,
+            70.9,
+            82.1,
+            81.8,
+            80.1,
+            16.5
+          ],
+          "train_noisy_mem_overall": 18.753830439223698,
+          "train_clean_acc_overall": 85.55452003727866
+        },
+        "final_prior_kl": 0.07695378102592292,
+        "final_row_tv": 0.1403207790989322
+      },
+      {
+        "arm": "v2_2",
+        "label": "v2.2 (Stabilized)",
+        "seed": 44,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\v2_2_seed44",
+        "init_state_sha256": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 8065.846343800076,
+        "student": {
+          "Overall": 67.5,
+          "Many": 74.46666666666667,
+          "Medium": 68.5,
+          "Few": 59.19999999999999,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            57.7,
+            98.1,
+            67.6,
+            60.1,
+            64.5,
+            67.1,
+            82.3,
+            81.3,
+            81.1,
+            15.2
+          ],
+          "train_noisy_mem_overall": 18.61082737487232,
+          "train_clean_acc_overall": 84.40953268539475
+        },
+        "ema_teacher": {
+          "Overall": 66.98,
+          "Many": 75.63333333333333,
+          "Medium": 66.825,
+          "Few": 58.53333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            59.1,
+            98.1,
+            69.7,
+            63.1,
+            61.4,
+            64.5,
+            78.3,
+            80.6,
+            80.9,
+            14.1
+          ],
+          "train_noisy_mem_overall": 18.692543411644536,
+          "train_clean_acc_overall": 84.99534016775397
+        },
+        "final_prior_kl": 0.08362082209615831,
+        "final_row_tv": 0.1547339502147048
+      }
+    ],
+    "g2": [
+      {
+        "arm": "g2",
+        "label": "G2 (Frozen)",
+        "seed": 42,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\g2_seed42",
+        "init_state_sha256": "8c581d520e1d8c7aa6605d71bf41b06ef0bcad08a330d527c2b146addf35e352",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 8085.148335500038,
+        "student": {
+          "Overall": 67.86,
+          "Many": 76.86666666666666,
+          "Medium": 67.4,
+          "Few": 59.46666666666667,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            60.8,
+            98.7,
+            71.1,
+            50.6,
+            62.8,
+            71.2,
+            85.0,
+            83.7,
+            79.3,
+            15.4
+          ],
+          "train_noisy_mem_overall": 19.632277834525027,
+          "train_clean_acc_overall": 85.51457861802689
+        },
+        "ema_teacher": {
+          "Overall": 67.67,
+          "Many": 77.96666666666667,
+          "Medium": 66.475,
+          "Few": 58.96666666666667,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            61.5,
+            98.9,
+            73.5,
+            50.7,
+            60.4,
+            72.6,
+            82.2,
+            83.4,
+            79.1,
+            14.4
+          ],
+          "train_noisy_mem_overall": 19.673135852911134,
+          "train_clean_acc_overall": 85.51457861802689
+        },
+        "final_prior_kl": 0.0754496783120128,
+        "final_row_tv": 0.12985866526457326
+      },
+      {
+        "arm": "g2",
+        "label": "G2 (Frozen)",
+        "seed": 43,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\g2_seed43",
+        "init_state_sha256": "0902ce2b0c38be91a7bcf5976a2a6b5e16accb4b54b72c05b042f6278463ebfd",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 8047.3315449999645,
+        "student": {
+          "Overall": 66.82,
+          "Many": 77.89999999999999,
+          "Medium": 63.45,
+          "Few": 60.23333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            60.9,
+            97.7,
+            75.1,
+            50.1,
+            52.3,
+            67.9,
+            83.5,
+            81.2,
+            82.3,
+            17.2
+          ],
+          "train_noisy_mem_overall": 19.20326864147089,
+          "train_clean_acc_overall": 85.3947543602716
+        },
+        "ema_teacher": {
+          "Overall": 66.39,
+          "Many": 78.16666666666667,
+          "Medium": 62.7,
+          "Few": 59.53333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            62.2,
+            97.6,
+            74.7,
+            48.9,
+            49.2,
+            70.7,
+            82.0,
+            81.4,
+            80.0,
+            17.2
+          ],
+          "train_noisy_mem_overall": 18.95812053115424,
+          "train_clean_acc_overall": 85.66103048861669
+        },
+        "final_prior_kl": 0.07695378102592292,
+        "final_row_tv": 0.1403207790989322
+      },
+      {
+        "arm": "g2",
+        "label": "G2 (Frozen)",
+        "seed": 44,
+        "run_dir": "D:\\xiangmuxunlian\\xin\\.worktrees\\g2_stage1\\BCL_LTN\\outputs\\G2_EXTERNAL_VALIDATION_20261204\\cifar10n_lt_runs\\g2_seed44",
+        "init_state_sha256": "711a99e6c586d2eeaae97c72c687be1b02458f7f3d99a35a76d3bf6e355e5935",
+        "indices_sha_ok": true,
+        "observed_sha_ok": true,
+        "epochs_completed": 200,
+        "optimizer_updates": 9800,
+        "official_test_opens": 1,
+        "official_test_denied": 0,
+        "truth_denied": 0,
+        "training_seconds": 8095.307121699909,
+        "student": {
+          "Overall": 67.5,
+          "Many": 74.4,
+          "Medium": 68.225,
+          "Few": 59.63333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            57.9,
+            97.9,
+            67.4,
+            58.6,
+            64.4,
+            67.5,
+            82.4,
+            81.6,
+            81.2,
+            16.1
+          ],
+          "train_noisy_mem_overall": 18.91726251276813,
+          "train_clean_acc_overall": 84.20982558913593
+        },
+        "ema_teacher": {
+          "Overall": 67.12,
+          "Many": 75.7,
+          "Medium": 66.75,
+          "Few": 59.03333333333333,
+          "dead_class_count": 0,
+          "per_class_accuracy_percent": [
+            58.9,
+            98.1,
+            70.1,
+            61.9,
+            61.6,
+            65.1,
+            78.4,
+            81.3,
+            80.4,
+            15.4
+          ],
+          "train_noisy_mem_overall": 18.91726251276813,
+          "train_clean_acc_overall": 84.76900545866063
+        },
+        "final_prior_kl": 0.08362082209615831,
+        "final_row_tv": 0.1547339502147048
+      }
+    ]
+  },
+  "aggregates": {
+    "original_bcl__student": {
+      "Overall": {
+        "mean": 68.17,
+        "std": 0.7750483855863438,
+        "n": 3,
+        "values": [
+          68.95,
+          68.16,
+          67.4
+        ]
+      },
+      "Many": {
+        "mean": 62.188888888888876,
+        "std": 1.4841134028747922,
+        "n": 3,
+        "values": [
+          63.699999999999996,
+          62.133333333333326,
+          60.73333333333333
+        ]
+      },
+      "Medium": {
+        "mean": 64.86666666666666,
+        "std": 0.9138973319434358,
+        "n": 3,
+        "values": [
+          65.675,
+          65.05,
+          63.875
+        ]
+      },
+      "Few": {
+        "mean": 78.55555555555554,
+        "std": 0.21688023662159225,
+        "n": 3,
+        "values": [
+          78.56666666666666,
+          78.33333333333333,
+          78.76666666666667
+        ]
+      },
+      "dead_class_count": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n": 3,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "train_noisy_mem_overall": {
+        "mean": 29.41096356826694,
+        "std": 0.4392632869695645,
+        "n": 3,
+        "values": [
+          28.92747701736466,
+          29.51991828396323,
+          29.785495403472932
+        ]
+      },
+      "per_class_accuracy_percent": [
+        {
+          "mean": 63.300000000000004,
+          "std": 0.9000000000000021,
+          "n": 3,
+          "values": [
+            64.2,
+            63.3,
+            62.4
+          ]
+        },
+        {
+          "mean": 57.03333333333333,
+          "std": 3.286842456421258,
+          "n": 3,
+          "values": [
+            59.8,
+            57.9,
+            53.4
+          ]
+        },
+        {
+          "mean": 66.23333333333333,
+          "std": 0.9609023536933013,
+          "n": 3,
+          "values": [
+            67.1,
+            65.2,
+            66.4
+          ]
+        },
+        {
+          "mean": 51.1,
+          "std": 3.124099870362663,
+          "n": 3,
+          "values": [
+            54.7,
+            49.1,
+            49.5
+          ]
+        },
+        {
+          "mean": 61.1,
+          "std": 1.5099668870541503,
+          "n": 3,
+          "values": [
+            62.7,
+            60.9,
+            59.7
+          ]
+        },
+        {
+          "mean": 66.19999999999999,
+          "std": 2.3999999999999986,
+          "n": 3,
+          "values": [
+            63.8,
+            68.6,
+            66.2
+          ]
+        },
+        {
+          "mean": 81.06666666666666,
+          "std": 0.8386497083606098,
+          "n": 3,
+          "values": [
+            81.5,
+            81.6,
+            80.1
+          ]
+        },
+        {
+          "mean": 78.33333333333333,
+          "std": 2.956912804486018,
+          "n": 3,
+          "values": [
+            79.0,
+            75.1,
+            80.9
+          ]
+        },
+        {
+          "mean": 80.63333333333334,
+          "std": 0.2309401076758536,
+          "n": 3,
+          "values": [
+            80.5,
+            80.5,
+            80.9
+          ]
+        },
+        {
+          "mean": 76.7,
+          "std": 2.4879710609249486,
+          "n": 3,
+          "values": [
+            76.2,
+            79.4,
+            74.5
+          ]
+        }
+      ]
+    },
+    "v2_1__student": {
+      "Overall": {
+        "mean": 69.34666666666668,
+        "std": 1.438065830667477,
+        "n": 3,
+        "values": [
+          70.54,
+          69.75,
+          67.75
+        ]
+      },
+      "Many": {
+        "mean": 73.14444444444445,
+        "std": 0.7918567023376376,
+        "n": 3,
+        "values": [
+          73.53333333333333,
+          72.23333333333333,
+          73.66666666666667
+        ]
+      },
+      "Medium": {
+        "mean": 66.86666666666666,
+        "std": 1.3137097599292404,
+        "n": 3,
+        "values": [
+          67.65,
+          65.35,
+          67.6
+        ]
+      },
+      "Few": {
+        "mean": 68.85555555555554,
+        "std": 5.97144439379185,
+        "n": 3,
+        "values": [
+          71.39999999999999,
+          73.13333333333333,
+          62.03333333333333
+        ]
+      },
+      "dead_class_count": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n": 3,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "train_noisy_mem_overall": {
+        "mean": 21.620701395982294,
+        "std": 1.0485343619338332,
+        "n": 3,
+        "values": [
+          21.940755873340144,
+          22.471910112359552,
+          20.44943820224719
+        ]
+      },
+      "per_class_accuracy_percent": [
+        {
+          "mean": 58.63333333333333,
+          "std": 1.0016652800877808,
+          "n": 3,
+          "values": [
+            59.0,
+            59.4,
+            57.5
+          ]
+        },
+        {
+          "mean": 90.8,
+          "std": 6.279331174575839,
+          "n": 3,
+          "values": [
+            91.5,
+            84.2,
+            96.7
+          ]
+        },
+        {
+          "mean": 70.0,
+          "std": 3.1511902513177446,
+          "n": 3,
+          "values": [
+            70.1,
+            73.1,
+            66.8
+          ]
+        },
+        {
+          "mean": 50.96666666666667,
+          "std": 1.3868429375143156,
+          "n": 3,
+          "values": [
+            50.6,
+            49.8,
+            52.5
+          ]
+        },
+        {
+          "mean": 62.5,
+          "std": 1.3453624047073713,
+          "n": 3,
+          "values": [
+            64.0,
+            61.4,
+            62.1
+          ]
+        },
+        {
+          "mean": 70.36666666666666,
+          "std": 2.3459184413217256,
+          "n": 3,
+          "values": [
+            70.9,
+            67.8,
+            72.4
+          ]
+        },
+        {
+          "mean": 83.63333333333334,
+          "std": 1.3650396819628785,
+          "n": 3,
+          "values": [
+            85.1,
+            82.4,
+            83.4
+          ]
+        },
+        {
+          "mean": 80.03333333333333,
+          "std": 2.200757445365878,
+          "n": 3,
+          "values": [
+            82.2,
+            77.8,
+            80.1
+          ]
+        },
+        {
+          "mean": 77.3,
+          "std": 0.7999999999999972,
+          "n": 3,
+          "values": [
+            76.5,
+            77.3,
+            78.1
+          ]
+        },
+        {
+          "mean": 49.23333333333333,
+          "std": 18.991928109945377,
+          "n": 3,
+          "values": [
+            55.5,
+            64.3,
+            27.9
+          ]
+        }
+      ]
+    },
+    "v2_1__ema_teacher": {
+      "Overall": {
+        "mean": 69.27666666666666,
+        "std": 1.4760194217331066,
+        "n": 3,
+        "values": [
+          70.38,
+          69.85,
+          67.6
+        ]
+      },
+      "Many": {
+        "mean": 73.24444444444445,
+        "std": 0.9912580857640347,
+        "n": 3,
+        "values": [
+          73.8,
+          72.10000000000001,
+          73.83333333333333
+        ]
+      },
+      "Medium": {
+        "mean": 66.70833333333333,
+        "std": 0.6663019835880207,
+        "n": 3,
+        "values": [
+          66.975,
+          65.95,
+          67.2
+        ]
+      },
+      "Few": {
+        "mean": 68.73333333333333,
+        "std": 5.953430383680766,
+        "n": 3,
+        "values": [
+          71.50000000000001,
+          72.8,
+          61.900000000000006
+        ]
+      },
+      "dead_class_count": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n": 3,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "train_noisy_mem_overall": {
+        "mean": 21.538985359210077,
+        "std": 1.0540920034897632,
+        "n": 3,
+        "values": [
+          21.92032686414709,
+          22.349336057201224,
+          20.34729315628192
+        ]
+      },
+      "per_class_accuracy_percent": [
+        {
+          "mean": 58.800000000000004,
+          "std": 0.9848857801796097,
+          "n": 3,
+          "values": [
+            59.1,
+            59.6,
+            57.7
+          ]
+        },
+        {
+          "mean": 91.10000000000001,
+          "std": 5.980802621722274,
+          "n": 3,
+          "values": [
+            91.8,
+            84.8,
+            96.7
+          ]
+        },
+        {
+          "mean": 69.83333333333333,
+          "std": 2.4684678108764877,
+          "n": 3,
+          "values": [
+            70.5,
+            71.9,
+            67.1
+          ]
+        },
+        {
+          "mean": 50.76666666666667,
+          "std": 2.177919496522619,
+          "n": 3,
+          "values": [
+            50.1,
+            49.0,
+            53.2
+          ]
+        },
+        {
+          "mean": 62.5,
+          "std": 1.1357816691600522,
+          "n": 3,
+          "values": [
+            63.3,
+            63.0,
+            61.2
+          ]
+        },
+        {
+          "mean": 70.43333333333332,
+          "std": 1.3316656236958837,
+          "n": 3,
+          "values": [
+            70.1,
+            69.3,
+            71.9
+          ]
+        },
+        {
+          "mean": 83.13333333333334,
+          "std": 1.0969655114602923,
+          "n": 3,
+          "values": [
+            84.4,
+            82.5,
+            82.5
+          ]
+        },
+        {
+          "mean": 80.36666666666667,
+          "std": 2.5006665778014736,
+          "n": 3,
+          "values": [
+            82.9,
+            77.9,
+            80.3
+          ]
+        },
+        {
+          "mean": 77.33333333333333,
+          "std": 0.6506407098647699,
+          "n": 3,
+          "values": [
+            76.7,
+            77.3,
+            78.0
+          ]
+        },
+        {
+          "mean": 48.5,
+          "std": 18.738463117342363,
+          "n": 3,
+          "values": [
+            54.9,
+            63.2,
+            27.4
+          ]
+        }
+      ]
+    },
+    "v2_2__student": {
+      "Overall": {
+        "mean": 67.29666666666667,
+        "std": 0.6975910932153155,
+        "n": 3,
+        "values": [
+          67.87,
+          66.52,
+          67.5
+        ]
+      },
+      "Many": {
+        "mean": 76.36666666666666,
+        "std": 1.6822603841260706,
+        "n": 3,
+        "values": [
+          76.96666666666665,
+          77.66666666666667,
+          74.46666666666667
+        ]
+      },
+      "Medium": {
+        "mean": 66.325,
+        "std": 2.830304753909019,
+        "n": 3,
+        "values": [
+          67.35,
+          63.125,
+          68.5
+        ]
+      },
+      "Few": {
+        "mean": 59.52222222222222,
+        "std": 0.353291402124107,
+        "n": 3,
+        "values": [
+          59.466666666666676,
+          59.9,
+          59.19999999999999
+        ]
+      },
+      "dead_class_count": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n": 3,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "train_noisy_mem_overall": {
+        "mean": 19.019407558733402,
+        "std": 0.41916822326216885,
+        "n": 3,
+        "values": [
+          19.448416751787537,
+          18.998978549540347,
+          18.61082737487232
+        ]
+      },
+      "per_class_accuracy_percent": [
+        {
+          "mean": 60.06666666666666,
+          "std": 2.0792626898334245,
+          "n": 3,
+          "values": [
+            61.6,
+            60.9,
+            57.7
+          ]
+        },
+        {
+          "mean": 98.09999999999998,
+          "std": 0.5,
+          "n": 3,
+          "values": [
+            98.6,
+            97.6,
+            98.1
+          ]
+        },
+        {
+          "mean": 70.93333333333332,
+          "std": 3.4559128075420755,
+          "n": 3,
+          "values": [
+            70.7,
+            74.5,
+            67.6
+          ]
+        },
+        {
+          "mean": 53.4,
+          "std": 5.807753438292644,
+          "n": 3,
+          "values": [
+            50.3,
+            49.8,
+            60.1
+          ]
+        },
+        {
+          "mean": 59.26666666666667,
+          "std": 7.243157690768117,
+          "n": 3,
+          "values": [
+            62.3,
+            51.0,
+            64.5
+          ]
+        },
+        {
+          "mean": 69.13333333333334,
+          "std": 2.554081700598739,
+          "n": 3,
+          "values": [
+            72.0,
+            68.3,
+            67.1
+          ]
+        },
+        {
+          "mean": 83.5,
+          "std": 1.2529964086141665,
+          "n": 3,
+          "values": [
+            84.8,
+            83.4,
+            82.3
+          ]
+        },
+        {
+          "mean": 82.13333333333334,
+          "std": 1.530795000427341,
+          "n": 3,
+          "values": [
+            83.9,
+            81.2,
+            81.3
+          ]
+        },
+        {
+          "mean": 80.76666666666667,
+          "std": 1.4294521094927688,
+          "n": 3,
+          "values": [
+            79.2,
+            82.0,
+            81.1
+          ]
+        },
+        {
+          "mean": 15.666666666666666,
+          "std": 0.7234178138070235,
+          "n": 3,
+          "values": [
+            15.3,
+            16.5,
+            15.2
+          ]
+        }
+      ]
+    },
+    "v2_2__ema_teacher": {
+      "Overall": {
+        "mean": 66.93666666666667,
+        "std": 0.6860272103446968,
+        "n": 3,
+        "values": [
+          67.6,
+          66.23,
+          66.98
+        ]
+      },
+      "Many": {
+        "mean": 77.13333333333333,
+        "std": 1.2991450179936759,
+        "n": 3,
+        "values": [
+          77.86666666666666,
+          77.9,
+          75.63333333333333
+        ]
+      },
+      "Medium": {
+        "mean": 65.30833333333334,
+        "std": 2.392740757652893,
+        "n": 3,
+        "values": [
+          66.55,
+          62.55,
+          66.825
+        ]
+      },
+      "Few": {
+        "mean": 58.91111111111112,
+        "std": 0.4914076530554626,
+        "n": 3,
+        "values": [
+          58.73333333333334,
+          59.46666666666666,
+          58.53333333333333
+        ]
+      },
+      "dead_class_count": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n": 3,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "train_noisy_mem_overall": {
+        "mean": 18.97854954034729,
+        "std": 0.44336127506048445,
+        "n": 3,
+        "values": [
+          19.489274770173648,
+          18.753830439223698,
+          18.692543411644536
+        ]
+      },
+      "per_class_accuracy_percent": [
+        {
+          "mean": 60.9,
+          "std": 1.5620499351813304,
+          "n": 3,
+          "values": [
+            61.9,
+            61.7,
+            59.1
+          ]
+        },
+        {
+          "mean": 98.16666666666667,
+          "std": 0.6027713773341723,
+          "n": 3,
+          "values": [
+            98.8,
+            97.6,
+            98.1
+          ]
+        },
+        {
+          "mean": 72.33333333333333,
+          "std": 2.4006943440041133,
+          "n": 3,
+          "values": [
+            72.9,
+            74.4,
+            69.7
+          ]
+        },
+        {
+          "mean": 54.23333333333333,
+          "std": 7.743599507550308,
+          "n": 3,
+          "values": [
+            50.8,
+            48.8,
+            63.1
+          ]
+        },
+        {
+          "mean": 56.76666666666667,
+          "std": 7.259706146486464,
+          "n": 3,
+          "values": [
+            60.5,
+            48.4,
+            61.4
+          ]
+        },
+        {
+          "mean": 69.23333333333333,
+          "std": 4.158525379666852,
+          "n": 3,
+          "values": [
+            72.3,
+            70.9,
+            64.5
+          ]
+        },
+        {
+          "mean": 81.0,
+          "std": 2.3515952032609677,
+          "n": 3,
+          "values": [
+            82.6,
+            82.1,
+            78.3
+          ]
+        },
+        {
+          "mean": 81.99999999999999,
+          "std": 1.5099668870541498,
+          "n": 3,
+          "values": [
+            83.6,
+            81.8,
+            80.6
+          ]
+        },
+        {
+          "mean": 79.73333333333333,
+          "std": 1.3868429375143148,
+          "n": 3,
+          "values": [
+            78.2,
+            80.1,
+            80.9
+          ]
+        },
+        {
+          "mean": 15.0,
+          "std": 1.307669683062202,
+          "n": 3,
+          "values": [
+            14.4,
+            16.5,
+            14.1
+          ]
+        }
+      ]
+    },
+    "g2__student": {
+      "Overall": {
+        "mean": 67.39333333333333,
+        "std": 0.5281413952090264,
+        "n": 3,
+        "values": [
+          67.86,
+          66.82,
+          67.5
+        ]
+      },
+      "Many": {
+        "mean": 76.38888888888889,
+        "std": 1.7982501782854565,
+        "n": 3,
+        "values": [
+          76.86666666666666,
+          77.89999999999999,
+          74.4
+        ]
+      },
+      "Medium": {
+        "mean": 66.35833333333333,
+        "std": 2.5522457431315897,
+        "n": 3,
+        "values": [
+          67.4,
+          63.45,
+          68.225
+        ]
+      },
+      "Few": {
+        "mean": 59.77777777777777,
+        "std": 0.403227718036086,
+        "n": 3,
+        "values": [
+          59.46666666666667,
+          60.23333333333333,
+          59.63333333333333
+        ]
+      },
+      "dead_class_count": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n": 3,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "train_noisy_mem_overall": {
+        "mean": 19.250936329588015,
+        "std": 0.3598831531964281,
+        "n": 3,
+        "values": [
+          19.632277834525027,
+          19.20326864147089,
+          18.91726251276813
+        ]
+      },
+      "per_class_accuracy_percent": [
+        {
+          "mean": 59.86666666666667,
+          "std": 1.703917055884274,
+          "n": 3,
+          "values": [
+            60.8,
+            60.9,
+            57.9
+          ]
+        },
+        {
+          "mean": 98.10000000000001,
+          "std": 0.5291502622129176,
+          "n": 3,
+          "values": [
+            98.7,
+            97.7,
+            97.9
+          ]
+        },
+        {
+          "mean": 71.2,
+          "std": 3.8509739027939354,
+          "n": 3,
+          "values": [
+            71.1,
+            75.1,
+            67.4
+          ]
+        },
+        {
+          "mean": 53.1,
+          "std": 4.769696007084728,
+          "n": 3,
+          "values": [
+            50.6,
+            50.1,
+            58.6
+          ]
+        },
+        {
+          "mean": 59.833333333333336,
+          "std": 6.572924260428792,
+          "n": 3,
+          "values": [
+            62.8,
+            52.3,
+            64.4
+          ]
+        },
+        {
+          "mean": 68.86666666666667,
+          "std": 2.030599254735738,
+          "n": 3,
+          "values": [
+            71.2,
+            67.9,
+            67.5
+          ]
+        },
+        {
+          "mean": 83.63333333333334,
+          "std": 1.3051181300301236,
+          "n": 3,
+          "values": [
+            85.0,
+            83.5,
+            82.4
+          ]
+        },
+        {
+          "mean": 82.16666666666667,
+          "std": 1.3428824718989143,
+          "n": 3,
+          "values": [
+            83.7,
+            81.2,
+            81.6
+          ]
+        },
+        {
+          "mean": 80.93333333333334,
+          "std": 1.5176736583776287,
+          "n": 3,
+          "values": [
+            79.3,
+            82.3,
+            81.2
+          ]
+        },
+        {
+          "mean": 16.233333333333334,
+          "std": 0.907377172587746,
+          "n": 3,
+          "values": [
+            15.4,
+            17.2,
+            16.1
+          ]
+        }
+      ]
+    },
+    "g2__ema_teacher": {
+      "Overall": {
+        "mean": 67.06,
+        "std": 0.6421059102671466,
+        "n": 3,
+        "values": [
+          67.67,
+          66.39,
+          67.12
+        ]
+      },
+      "Many": {
+        "mean": 77.27777777777777,
+        "std": 1.3700500126042985,
+        "n": 3,
+        "values": [
+          77.96666666666667,
+          78.16666666666667,
+          75.7
+        ]
+      },
+      "Medium": {
+        "mean": 65.30833333333334,
+        "std": 2.263063926037733,
+        "n": 3,
+        "values": [
+          66.475,
+          62.7,
+          66.75
+        ]
+      },
+      "Few": {
+        "mean": 59.17777777777778,
+        "std": 0.3097191081059177,
+        "n": 3,
+        "values": [
+          58.96666666666667,
+          59.53333333333333,
+          59.03333333333333
+        ]
+      },
+      "dead_class_count": {
+        "mean": 0.0,
+        "std": 0.0,
+        "n": 3,
+        "values": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "train_noisy_mem_overall": {
+        "mean": 19.182839632277833,
+        "std": 0.42510014395678913,
+        "n": 3,
+        "values": [
+          19.673135852911134,
+          18.95812053115424,
+          18.91726251276813
+        ]
+      },
+      "per_class_accuracy_percent": [
+        {
+          "mean": 60.86666666666667,
+          "std": 1.738773514099332,
+          "n": 3,
+          "values": [
+            61.5,
+            62.2,
+            58.9
+          ]
+        },
+        {
+          "mean": 98.2,
+          "std": 0.6557438524302062,
+          "n": 3,
+          "values": [
+            98.9,
+            97.6,
+            98.1
+          ]
+        },
+        {
+          "mean": 72.76666666666667,
+          "std": 2.386070689089775,
+          "n": 3,
+          "values": [
+            73.5,
+            74.7,
+            70.1
+          ]
+        },
+        {
+          "mean": 53.833333333333336,
+          "std": 7.043673284113433,
+          "n": 3,
+          "values": [
+            50.7,
+            48.9,
+            61.9
+          ]
+        },
+        {
+          "mean": 57.06666666666666,
+          "std": 6.83910325505715,
+          "n": 3,
+          "values": [
+            60.4,
+            49.2,
+            61.6
+          ]
+        },
+        {
+          "mean": 69.46666666666667,
+          "std": 3.8991452054691864,
+          "n": 3,
+          "values": [
+            72.6,
+            70.7,
+            65.1
+          ]
+        },
+        {
+          "mean": 80.86666666666666,
+          "std": 2.138535324312723,
+          "n": 3,
+          "values": [
+            82.2,
+            82.0,
+            78.4
+          ]
+        },
+        {
+          "mean": 82.03333333333335,
+          "std": 1.18462370959446,
+          "n": 3,
+          "values": [
+            83.4,
+            81.4,
+            81.3
+          ]
+        },
+        {
+          "mean": 79.83333333333333,
+          "std": 0.6658328118479448,
+          "n": 3,
+          "values": [
+            79.1,
+            80.0,
+            80.4
+          ]
+        },
+        {
+          "mean": 15.666666666666666,
+          "std": 1.418919776919517,
+          "n": 3,
+          "values": [
+            14.4,
+            17.2,
+            15.4
+          ]
+        }
+      ]
+    }
+  },
+  "paired_comparisons": {
+    "g2_student_vs_original_bcl_student": {
+      "Overall": {
+        "deltas": [
+          -1.0900000000000034,
+          -1.3400000000000034,
+          0.09999999999999432
+        ],
+        "mean_delta": -0.7766666666666708,
+        "std_delta": 0.7694370236304797,
+        "wins": 1,
+        "ties": 0,
+        "losses": 2,
+        "valid_n": 3,
+        "win_ratio": "1/3"
+      },
+      "Many": {
+        "deltas": [
+          13.166666666666664,
+          15.766666666666666,
+          13.666666666666679
+        ],
+        "mean_delta": 14.200000000000003,
+        "std_delta": 1.379613472438323,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "Medium": {
+        "deltas": [
+          1.7250000000000085,
+          -1.5999999999999943,
+          4.349999999999994
+        ],
+        "mean_delta": 1.4916666666666696,
+        "std_delta": 2.9818548477974747,
+        "wins": 2,
+        "ties": 0,
+        "losses": 1,
+        "valid_n": 3,
+        "win_ratio": "2/3"
+      },
+      "Few": {
+        "deltas": [
+          -19.099999999999994,
+          -18.1,
+          -19.133333333333333
+        ],
+        "mean_delta": -18.777777777777775,
+        "std_delta": 0.5872093449655003,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "dead_class_count": {
+        "deltas": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.0,
+        "wins": 0,
+        "ties": 3,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      }
+    },
+    "g2_ema_vs_original_bcl_student": {
+      "Overall": {
+        "deltas": [
+          -1.2800000000000011,
+          -1.769999999999996,
+          -0.28000000000000114
+        ],
+        "mean_delta": -1.1099999999999994,
+        "std_delta": 0.7594076639065455,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "Many": {
+        "deltas": [
+          14.266666666666673,
+          16.033333333333346,
+          14.966666666666676
+        ],
+        "mean_delta": 15.088888888888897,
+        "std_delta": 0.8896524498260469,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "Medium": {
+        "deltas": [
+          0.7999999999999972,
+          -2.3499999999999943,
+          2.875
+        ],
+        "mean_delta": 0.4416666666666676,
+        "std_delta": 2.6308664605664265,
+        "wins": 2,
+        "ties": 0,
+        "losses": 1,
+        "valid_n": 3,
+        "win_ratio": "2/3"
+      },
+      "Few": {
+        "deltas": [
+          -19.599999999999994,
+          -18.799999999999997,
+          -19.733333333333334
+        ],
+        "mean_delta": -19.377777777777776,
+        "std_delta": 0.504791852960025,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "dead_class_count": {
+        "deltas": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.0,
+        "wins": 0,
+        "ties": 3,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      }
+    },
+    "g2_student_vs_v2_1_student": {
+      "Overall": {
+        "deltas": [
+          -2.680000000000007,
+          -2.930000000000007,
+          -0.25
+        ],
+        "mean_delta": -1.9533333333333378,
+        "std_delta": 1.480416608030775,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "Many": {
+        "deltas": [
+          3.3333333333333286,
+          5.666666666666657,
+          0.7333333333333343
+        ],
+        "mean_delta": 3.24444444444444,
+        "std_delta": 2.467867575533652,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "Medium": {
+        "deltas": [
+          -0.25,
+          -1.8999999999999915,
+          0.625
+        ],
+        "mean_delta": -0.5083333333333305,
+        "std_delta": 1.2821693855857428,
+        "wins": 1,
+        "ties": 0,
+        "losses": 2,
+        "valid_n": 3,
+        "win_ratio": "1/3"
+      },
+      "Few": {
+        "deltas": [
+          -11.933333333333323,
+          -12.899999999999999,
+          -2.3999999999999986
+        ],
+        "mean_delta": -9.077777777777774,
+        "std_delta": 5.803287701652239,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "dead_class_count": {
+        "deltas": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.0,
+        "wins": 0,
+        "ties": 3,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      }
+    },
+    "g2_ema_vs_v2_1_ema": {
+      "Overall": {
+        "deltas": [
+          -2.7099999999999937,
+          -3.4599999999999937,
+          -0.47999999999998977
+        ],
+        "mean_delta": -2.2166666666666592,
+        "std_delta": 1.550043010155957,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "Many": {
+        "deltas": [
+          4.166666666666671,
+          6.066666666666663,
+          1.8666666666666742
+        ],
+        "mean_delta": 4.033333333333336,
+        "std_delta": 2.103172207246309,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "Medium": {
+        "deltas": [
+          -0.5,
+          -3.25,
+          -0.45000000000000284
+        ],
+        "mean_delta": -1.400000000000001,
+        "std_delta": 1.6023420358962057,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "Few": {
+        "deltas": [
+          -12.533333333333346,
+          -13.266666666666666,
+          -2.8666666666666742
+        ],
+        "mean_delta": -9.555555555555562,
+        "std_delta": 5.8043406490634535,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "dead_class_count": {
+        "deltas": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.0,
+        "wins": 0,
+        "ties": 3,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      }
+    },
+    "g2_student_vs_v2_2_student": {
+      "Overall": {
+        "deltas": [
+          -0.010000000000005116,
+          0.29999999999999716,
+          0.0
+        ],
+        "mean_delta": 0.09666666666666401,
+        "std_delta": 0.17616280348965074,
+        "wins": 1,
+        "ties": 1,
+        "losses": 1,
+        "valid_n": 3,
+        "win_ratio": "1/3"
+      },
+      "Many": {
+        "deltas": [
+          -0.09999999999999432,
+          0.23333333333332007,
+          -0.06666666666666288
+        ],
+        "mean_delta": 0.02222222222222096,
+        "std_delta": 0.18358568490952631,
+        "wins": 1,
+        "ties": 0,
+        "losses": 2,
+        "valid_n": 3,
+        "win_ratio": "1/3"
+      },
+      "Medium": {
+        "deltas": [
+          0.05000000000001137,
+          0.32500000000000284,
+          -0.2750000000000057
+        ],
+        "mean_delta": 0.03333333333333618,
+        "std_delta": 0.30034702151567294,
+        "wins": 2,
+        "ties": 0,
+        "losses": 1,
+        "valid_n": 3,
+        "win_ratio": "2/3"
+      },
+      "Few": {
+        "deltas": [
+          -7.105427357601002e-15,
+          0.3333333333333286,
+          0.43333333333334423
+        ],
+        "mean_delta": 0.25555555555555526,
+        "std_delta": 0.22689530951847564,
+        "wins": 2,
+        "ties": 1,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "2/3"
+      },
+      "dead_class_count": {
+        "deltas": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.0,
+        "wins": 0,
+        "ties": 3,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      }
+    },
+    "g2_ema_vs_v2_2_ema": {
+      "Overall": {
+        "deltas": [
+          0.07000000000000739,
+          0.1599999999999966,
+          0.14000000000000057
+        ],
+        "mean_delta": 0.12333333333333485,
+        "std_delta": 0.047258156262520695,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "Many": {
+        "deltas": [
+          0.10000000000000853,
+          0.2666666666666657,
+          0.06666666666667709
+        ],
+        "mean_delta": 0.14444444444445045,
+        "std_delta": 0.10715167512213786,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "Medium": {
+        "deltas": [
+          -0.07500000000000284,
+          0.15000000000000568,
+          -0.07500000000000284
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.12990381056767072,
+        "wins": 1,
+        "ties": 0,
+        "losses": 2,
+        "valid_n": 3,
+        "win_ratio": "1/3"
+      },
+      "Few": {
+        "deltas": [
+          0.23333333333332718,
+          0.06666666666666998,
+          0.5
+        ],
+        "mean_delta": 0.2666666666666657,
+        "std_delta": 0.21858128414339897,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "dead_class_count": {
+        "deltas": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.0,
+        "wins": 0,
+        "ties": 3,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      }
+    },
+    "v2_2_ema_vs_v2_1_ema": {
+      "Overall": {
+        "deltas": [
+          -2.780000000000001,
+          -3.6199999999999903,
+          -0.6199999999999903
+        ],
+        "mean_delta": -2.339999999999994,
+        "std_delta": 1.5476433697722498,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "Many": {
+        "deltas": [
+          4.066666666666663,
+          5.799999999999997,
+          1.7999999999999972
+        ],
+        "mean_delta": 3.8888888888888857,
+        "std_delta": 2.0059171726927567,
+        "wins": 3,
+        "ties": 0,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "3/3"
+      },
+      "Medium": {
+        "deltas": [
+          -0.42499999999999716,
+          -3.4000000000000057,
+          -0.375
+        ],
+        "mean_delta": -1.400000000000001,
+        "std_delta": 1.7322312201320047,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "Few": {
+        "deltas": [
+          -12.766666666666673,
+          -13.333333333333336,
+          -3.3666666666666742
+        ],
+        "mean_delta": -9.822222222222228,
+        "std_delta": 5.597850116422009,
+        "wins": 0,
+        "ties": 0,
+        "losses": 3,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      },
+      "dead_class_count": {
+        "deltas": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mean_delta": 0.0,
+        "std_delta": 0.0,
+        "wins": 0,
+        "ties": 3,
+        "losses": 0,
+        "valid_n": 3,
+        "win_ratio": "0/3"
+      }
+    }
+  }
+}
